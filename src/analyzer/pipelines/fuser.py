@@ -5,10 +5,18 @@ go straight to ItemChapters and skip this stage entirely — see
 migration 018 for the split rationale.
 
 Responsibility:
-  Merge overlapping segments of the same kind. blackframe + silence
-  often overlap at the credit boundary; we keep one segment whose
+  Merge overlapping segments of the same kind; we keep one segment whose
   confidence is the *max* of the inputs (boosted slightly when two
   independent sources agree).
+
+  Give a title at most one segment of a kind: the one of the source that
+  is trusted most (SOURCE_PRIORITY), the longest of that source's.
+
+  Take a silence for what it is, a pause: alone it is no segment, however
+  long. One at a boundary another pipeline found supports it, and moves it
+  by a few seconds at most (_with_pauses). A long one is a quiet scene,
+  and a black window in it a dark scene, not where the credits start
+  (_dark_scene).
 
   Keep intros and recaps a plausible length (SPAN_MS, MAX_RUNTIME_SHARE).
   A candidate too long to be one is dropped before it can stretch the
@@ -27,6 +35,7 @@ import structlog
 log = structlog.get_logger(__name__)
 
 AGREEMENT_BONUS = 0.10
+# The order of trust. `silence` has no place in it: it gives no segment.
 SOURCE_PRIORITY = {
     # `tidb` is community-curated, verified-by-humans data straight
     # from theintrodb.org. Always outranks our local detectors and
@@ -47,7 +56,6 @@ SOURCE_PRIORITY = {
     "subtitle": 3,
     "blackframe": 2,
     "transnet": 2,
-    "silence": 1,
 }
 
 # The shortest and the longest an intro and a recap can be, in ms. The
@@ -73,13 +81,29 @@ BOUNDARY_SOURCES = ("silence", "blackframe")
 # chapter on where its kind starts: a detector's start can be off by a few
 # seconds (a logo card, a fade-in).
 NEAR_START_MS = 10_000
+# The most a silence moves a boundary: what a detector's start can be off by.
+# Under SPAN_MS's 10 s a stretch is a pause, not a segment, so a silence that
+# reaches further from the boundary is about something else than it.
+PAUSE_REACH_MS = NEAR_START_MS
+# The sources whose boundaries a silence moves. The others' are a time a
+# person gave (tidb, manual) or where the dialogue says it is (subtitle).
+MOVED_BY_PAUSES = ("chapter", "chromaprint", "blackframe")
+# A silence longer than this is a quiet scene, no pause: the length from
+# which the subtitle pipeline takes a stretch without dialogue for more than
+# a pause (INTRO_MIN_GAP_MS).
+QUIET_SCENE_MS = 30_000
 
 
 def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dict]:
     """The pipelines' signals fused into the segments to upload: at most one
-    per skippable kind. `duration_ms`, the item's runtime when it is known,
-    bounds intros and recaps further (MAX_RUNTIME_SHARE)."""
-    flat: list[dict] = _bounded([s for group in signals for s in group], duration_ms)
+    per skippable kind, none of them a silence's. `duration_ms`, the item's
+    runtime when it is known, bounds intros and recaps further
+    (MAX_RUNTIME_SHARE)."""
+    found = [s for group in signals for s in group]
+    silences = [s for s in found if s["source"] == "silence"]
+    # (a coarse chapter's end may be a pause, so the silences are bounded too)
+    flat = [s for s in _bounded(found, duration_ms)
+            if s["source"] != "silence" and not _dark_scene(s, silences, duration_ms)]
     flat.sort(key=lambda s: (s["kind"], s["startMs"]))
     merged: list[dict] = []
     for seg in flat:
@@ -105,15 +129,16 @@ def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dic
             continue
         merged.append(dict(seg))
 
+    merged = [_with_pauses(s, silences, duration_ms) for s in merged]
+
     # Collapse intro / credits / recap / preview to a single canonical
-    # segment per kind. Multiple non-overlapping silence/blackframe
-    # windows in the tail were each emitting their own "credits" tick on
-    # the scrub bar — visually distracting and not what the user wants.
-    # Keep the segment from the highest-priority source per kind (so a
-    # chromaprint credit roll beats incidental silence detections),
-    # using the longest segment from that source if multiple exist. An
-    # intro or a recap must be a plausible length (SPAN_MS) to be kept:
-    # a lone pause the silence pipeline found is no intro.
+    # segment per kind. Multiple non-overlapping blackframe windows in the
+    # tail were each emitting their own "credits" tick on the scrub bar —
+    # visually distracting and not what the user wants. Keep the segment
+    # from the highest-priority source per kind (so a chromaprint credit
+    # roll beats a black window), using the longest segment from that
+    # source if multiple exist. An intro or a recap must be a plausible
+    # length (SPAN_MS) to be kept.
     canonical_kinds = ("intro", "recap", "credits", "preview")
     canonical = [s for s in merged if s["kind"] not in canonical_kinds]
     for kind in canonical_kinds:
@@ -159,6 +184,57 @@ def _fits(prev: dict, seg: dict, duration_ms: int | None) -> bool:
     short enough for its kind."""
     span = _span(prev["kind"], duration_ms)
     return span is None or max(prev["endMs"], seg["endMs"]) - prev["startMs"] <= span[1]
+
+
+def _overlap(a: dict, b: dict) -> bool:
+    return a["kind"] == b["kind"] and a["startMs"] < b["endMs"] and b["startMs"] < a["endMs"]
+
+
+def _dark_scene(seg: dict, silences: list[dict], duration_ms: int | None) -> bool:
+    """Whether `seg` is a black window in a quiet scene (QUIET_SCENE_MS): a
+    dark scene, or the dark of one, after which the film goes on. One that
+    stays black well after the sound is back is a roll on black, with its
+    music, and a silence that runs to the title's end is no scene: nothing
+    goes on after it, so the black at its start may well be where the
+    credits start."""
+    if seg["source"] != "blackframe":
+        return False
+    for quiet in silences:
+        if quiet["endMs"] - quiet["startMs"] <= QUIET_SCENE_MS or not _overlap(seg, quiet):
+            continue
+        if seg["endMs"] > quiet["endMs"] + PAUSE_REACH_MS:
+            continue
+        if duration_ms is None or quiet["endMs"] < duration_ms - PAUSE_REACH_MS:
+            log.info("fuser.dark_scene", start_ms=seg["startMs"], end_ms=seg["endMs"],
+                     silence_ms=quiet["endMs"] - quiet["startMs"])
+            return True
+    return False
+
+
+def _with_pauses(seg: dict, silences: list[dict], duration_ms: int | None) -> dict:
+    """`seg` with what the pauses at its boundaries say of them. A pause
+    that overlaps it within PAUSE_REACH_MS of its start or its end agrees
+    with it (AGREEMENT_BONUS, once), and one that runs over a boundary by no
+    more than that moves the boundary to its own. A move that would make an
+    intro or a recap too long to be one isn't made."""
+    if seg["source"] not in MOVED_BY_PAUSES:
+        return seg
+    start, end = seg["startMs"], seg["endMs"]
+    pauses = [p for p in silences
+              if p["endMs"] - p["startMs"] <= QUIET_SCENE_MS and _overlap(seg, p)
+              and (p["startMs"] <= start + PAUSE_REACH_MS or p["endMs"] >= end - PAUSE_REACH_MS)]
+    if not pauses:
+        return seg
+    moved = {
+        **seg,
+        "startMs": min([start, *(p["startMs"] for p in pauses
+                                 if p["startMs"] >= start - PAUSE_REACH_MS)]),
+        "endMs": max([end, *(p["endMs"] for p in pauses if p["endMs"] <= end + PAUSE_REACH_MS)]),
+        "confidence": max(seg["confidence"], min(0.99, seg["confidence"] + AGREEMENT_BONUS)),
+    }
+    if _too_long(moved, duration_ms):
+        moved["startMs"], moved["endMs"] = start, end
+    return moved
 
 
 def _bounded(flat: list[dict], duration_ms: int | None) -> list[dict]:

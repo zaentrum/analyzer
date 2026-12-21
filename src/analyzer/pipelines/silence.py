@@ -1,7 +1,12 @@
 """Silence detection via ffmpeg's `silencedetect` filter. We scan two
 windows: the first 10% (looking for intro-end / first dialogue) and the
 last 15% (corroborating signal for the blackframe credit boundary).
-Running on the whole file is wasteful."""
+Running on the whole file is wasteful.
+
+Every silence is returned, under the kind its window is scanned for. None
+is an intro or the credits of its own: the fuser takes them as pauses that
+support or move a boundary another pipeline found, and a long one as a
+quiet scene (see fuser)."""
 
 from __future__ import annotations
 

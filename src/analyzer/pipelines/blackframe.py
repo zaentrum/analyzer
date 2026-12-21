@@ -3,9 +3,10 @@ last 15% of the runtime because that's where the credit-roll boundary
 lives — running blackdetect on the full file is wasteful (a 2h movie has
 many random dark scenes) and slow.
 
-The first long black region after that 85% mark is treated as the credit
-start. Confidence is 0.7 unless we also see a tail-of-file silence
-window overlapping it (the fuser combines signals)."""
+Every black region of 2 s or more after that 85% mark is returned as a
+candidate for the credit start; the fuser keeps the longest, once it has
+dropped those in a long silence (a dark scene). Confidence is 0.7 unless
+we also see a short silence at it (the fuser combines signals)."""
 
 from __future__ import annotations
 

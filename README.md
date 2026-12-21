@@ -759,6 +759,29 @@ apart from an examination of the pictures:
 - HEVC's frame doubling and tripling give no `repeat_pict` in 7.1:
   `repeatFrames` is 0 for them.
 
+## One intro, one credits
+
+A title gets at most one segment of a kind (intro, recap, credits,
+preview). Candidates of a kind that overlap are merged; of what is left,
+the one of the most trusted source is kept, and of that source's, the
+longest. The order of trust: `tidb`, `manual`, `chapter`, `chromaprint`,
+`subtitle`, `blackframe`.
+
+A silence is no candidate, however long. What it does:
+
+| Silence | Result |
+| --- | --- |
+| alone, or many of them | no segment |
+| up to 30 s, over a boundary that `chapter`, `chromaprint` or `blackframe` found, by up to 10 s | the boundary moves to the silence's, the confidence rises by 0.10, once |
+| up to 30 s, over it by more than 10 s | the boundary stays, the confidence rises |
+| up to 30 s, overlapping the segment within 10 s of a boundary | the same |
+| inside a segment, further from both boundaries | nothing |
+| at a boundary of `tidb`, `manual` or `subtitle` | nothing |
+| over 30 s, with sound after it, over a black window that ends in it or up to 10 s after it | a dark scene: the black window is no candidate |
+| over 30 s, over a black window that goes on longer after it | nothing: the black window stays a candidate |
+| over 30 s, to within 10 s of the title's end | nothing: the black window stays a candidate |
+| the first to end an intro's or a recap's length after a chapter too long to be one | that chapter's end ([below](#intro-and-recap-bounds)) |
+
 ## Intro and recap bounds
 
 An intro is 10 s to 3 min long and a recap 10 s to 5 min, neither more

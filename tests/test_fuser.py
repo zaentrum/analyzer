@@ -11,23 +11,24 @@ from analyzer.pipelines.fuser import AGREEMENT_BONUS, merge
 
 
 def test_merges_overlapping_same_kind_with_agreement_bonus() -> None:
-    bf = {"kind": "credits", "startMs": 5400_000, "endMs": 5500_000,
+    bf = {"kind": "credits", "startMs": 5400_000, "endMs": 5404_000,
           "source": "blackframe", "confidence": 0.70}
-    sl = {"kind": "credits", "startMs": 5450_000, "endMs": 5600_000,
+    sl = {"kind": "credits", "startMs": 5402_000, "endMs": 5407_000,
           "source": "silence", "confidence": 0.40}
     result = merge([[bf], [sl]])
     assert len(result) == 1
     m = result[0]
     assert m["startMs"] == 5400_000
-    assert m["endMs"] == 5600_000
-    # Higher-priority source wins; confidence gets the bonus.
+    assert m["endMs"] == 5407_000
+    # The silence moves the boundary, which stays the black frames'; the
+    # confidence gets the bonus.
     assert m["source"] == "blackframe"
     assert m["confidence"] == 0.70 + AGREEMENT_BONUS
 
 
 def test_does_not_merge_different_kinds() -> None:
-    intro = {"kind": "intro", "startMs": 0, "endMs": 90_000, "source": "silence",
-             "confidence": 0.4}
+    intro = {"kind": "intro", "startMs": 0, "endMs": 90_000, "source": "chromaprint",
+             "confidence": 0.8}
     credits = {"kind": "credits", "startMs": 5400_000, "endMs": 5500_000,
                "source": "blackframe", "confidence": 0.7}
     result = merge([[intro], [credits]])
@@ -35,19 +36,16 @@ def test_does_not_merge_different_kinds() -> None:
 
 
 def test_canonical_keeps_highest_priority_per_kind() -> None:
-    # Two overlapping credits detections + one non-overlapping silence
-    # spike near the tail. The canonical step should pick the higher-
-    # priority blackframe one and drop the silence-only candidate that
-    # didn't overlap (so it never merged in).
+    # A longer candidate of a lower-priority source doesn't win.
     bf = {"kind": "credits", "startMs": 5400_000, "endMs": 5600_000,
           "source": "blackframe", "confidence": 0.70}
-    sl_overlap = {"kind": "credits", "startMs": 5500_000, "endMs": 5650_000,
-                  "source": "silence", "confidence": 0.30}
-    sl_far = {"kind": "credits", "startMs": 6100_000, "endMs": 6200_000,
-              "source": "silence", "confidence": 0.30}
-    result = merge([[bf], [sl_overlap, sl_far]])
+    theme = {"kind": "credits", "startMs": 5700_000, "endMs": 5800_000,
+             "source": "chromaprint", "confidence": 0.80}
+    sl_far = {"kind": "credits", "startMs": 6100_000, "endMs": 6120_000,
+              "source": "silence", "confidence": 0.40}
+    result = merge([[bf], [theme], [sl_far]])
     assert len(result) == 1
-    assert result[0]["source"] == "blackframe"
+    assert result[0]["source"] == "chromaprint"
 
 
 def test_preview_kind_round_trips() -> None:
