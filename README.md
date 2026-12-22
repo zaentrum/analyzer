@@ -612,7 +612,7 @@ it), and the file bears it out. All of it must hold:
 | the container | Matroska |
 | the picture | states no `duration` of its own |
 | the picture's `DURATION` tags (every tag that starts so) | are times `h:mm:ss.f`; the longest is where the picture ends |
-| that end | lies more than a frame step and 0.5 s, and 10 s at most, before the recorded end |
+| that end | is above 0, and lies more than a frame step and 0.5 s, and 10 s at most, before the recorded end |
 | a sound's own `DURATION` tags | end within a frame step and 0.5 s of the recorded end (a subtitle's don't count) |
 
 | the file | |
@@ -625,6 +625,14 @@ Everything else fails the read as before, with what was missing after its two
 ends. That leaves kept, among others: sound that runs on more than 10 s, a
 subtitle alone that runs on, a length in a header that no sound reaches, any
 other container.
+
+The read checks its windows and the end only, not what lies between. Damage
+there (a cluster zeroed, removed or overwritten before the picture's last one,
+packets gone while the keyframes and the last packet stay) can go unseen, and
+only a scan of every packet, which the read doesn't do, proves the rest.
+
+- Something appended behind the segment is not seen by this read.
+- Up to about half a second of picture may be missing at the end, within the tolerance.
 
 The span of such a read ends where the picture does: the windows are placed
 over it, `span.end` says it, and so do the read's note and log
