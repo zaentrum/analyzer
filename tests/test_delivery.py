@@ -1012,6 +1012,45 @@ def test_a_done_report_the_catalog_refuses_does_not_fail_the_title(
     assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
 
 
+def test_a_step_keeps_saying_it_is_in_progress_while_its_segments_are_not_taken(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 45 waits of 30 s: a beat every 10 minutes of them, so the catalog's
+    # reaper takes no step for dead.
+    monkeypatch.setattr(worker, "time", loop.clock)
+    loop.catalog.away = {"segments": 503}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 45)
+    loop.run(broker)
+    order = reports(loop.catalog)
+    assert [r for r in order[PASS_REPORTS:] if r != "segments"] == [
+        *[(step, "in_progress") for step in FINDERS] * 2,
+        *[(step, "done") for step in FINDERS]]
+    assert loop.catalog.steps == STORED
+
+
+def test_no_step_is_said_to_be_in_progress_once_it_is_reported_failed(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The write is refused and tidb reported failed; the next report is not
+    # taken, and then the catalog is away for longer than a beat.
+    monkeypatch.setattr(worker, "time", loop.clock)
+    loop.catalog.away = {"segments": 400, "step": 503}
+    loop.catalog.first = {"step": PASS_REPORTS + 1}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == 1:
+            loop.catalog.away = {"segments": 503}
+        if waits == 45:
+            loop.catalog.away = {}
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert [status for step, status in (r for r in reports(loop.catalog) if r != "segments")
+            if step == "tidb"] == ["in_progress", "failed", "done"]
+
+
 def test_a_refused_write_of_an_empty_set_fails_the_steps_that_found_segments(
     loop: Loop,
 ) -> None:

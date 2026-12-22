@@ -889,7 +889,10 @@ joining or leaving) waits until every busy replica has finished its item.
   10 minutes (`STEP_HEARTBEAT_SECONDS`, `600`), so the catalog's reaper —
   which takes a step silent for longer than its timeout, 2 h for the
   analyzer's, for a dead run and retries it — never reclaims a live one.
-  A step shorter than that reports only its start and its end.
+  A step shorter than that reports only its start and its end. One that
+  found segments beats on until they are stored (see [Hand-over](#hand-over)):
+  while the later steps run, and while a catalog that is away does not take
+  the write. No beat follows a refused write.
 
 ## Hand-over
 

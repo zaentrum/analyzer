@@ -25,7 +25,7 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -100,14 +100,21 @@ def _heartbeat_seconds() -> float:
     return every if every > 0 else HEARTBEAT_SECONDS
 
 
+def _beat(client: KatalogClient, item_id: str, step: str) -> None:
+    """Report `step` in progress again. Best-effort (upsert_step swallows
+    errors)."""
+    client.upsert_step(item_id, step, "in_progress")
+    log.info("pipeline.heartbeat", pipeline=step, item_id=item_id)
+
+
 @contextmanager
 def _heartbeat(
-    client: KatalogClient | None, item_id: str, step: str, every: float,
+    client: KatalogClient | None, item_id: str, steps: Iterable[str], every: float,
 ) -> Iterator[None]:
-    """While the body runs, report `step` in progress again every `every`
-    seconds. The beat has stopped, its last report landed, when the body
-    is left — before the caller writes the step's end, which no beat can
-    follow. Reports are best-effort (upsert_step swallows errors)."""
+    """While the body runs, report each of `steps` (as they are at that
+    time: the body may add to them) in progress again every `every` seconds.
+    The beat has stopped, its last report landed, when the body is left —
+    before the caller writes a step's end, which no beat can follow."""
     if client is None:
         yield
         return
@@ -115,10 +122,10 @@ def _heartbeat(
 
     def beat() -> None:
         while not stop.wait(every):
-            client.upsert_step(item_id, step, "in_progress")
-            log.info("pipeline.heartbeat", pipeline=step, item_id=item_id)
+            for step in list(steps):
+                _beat(client, item_id, step)
 
-    thread = threading.Thread(target=beat, name=f"heartbeat-{step}", daemon=True)
+    thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
     thread.start()
     try:
         yield
@@ -152,6 +159,7 @@ def analyze_one(
     client: KatalogClient | None = None,
     *,
     short_circuit: frozenset[str] | None = None,
+    held: dict[str, str | None] | None = None,
 ) -> AnalyzeResult:
     """Run every per-file pipeline against `item.path` and return both
     the fused skippable-segments list (TIDB vocabulary) and the raw
@@ -296,7 +304,7 @@ def analyze_one(
     # The chapters this pass's chapter step read (and wrote, with a client):
     # None while it has not, or could not read the header.
     chapters_read: list[dict] | None = None
-    held: dict[str, str | None] = {}
+    held = {} if held is None else held
     for name, run in pipelines:
         prior = pre_existing_status.get(name)
         if prior in short_circuit:
@@ -317,7 +325,7 @@ def analyze_one(
             client.upsert_step(item.id, name, "in_progress")
         try:
             t0 = time.monotonic()
-            with _heartbeat(client, item.id, name, beat_every):
+            with _heartbeat(client, item.id, (name,), beat_every):
                 sig = run()
                 if name == "chapter":
                     # The chapters first, then the step: a done or skipped
@@ -523,8 +531,12 @@ def _process_item(
     write among it (None: the catalog's stay). Raises on an unrecoverable
     per-item error so the caller can mark it failed. A retry runs only the
     passes that aren't finished."""
-    result = analyze_one(item, client=client,
-                         short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
+    # The steps that found segments are in progress until those are stored:
+    # they beat while the passes after them, and what follows, run.
+    held: dict[str, str | None] = {}
+    with _heartbeat(client, item.id, held, _heartbeat_seconds()):
+        result = analyze_one(item, client=client, held=held,
+                             short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
     # (the chapters were written by their step, before it said so; a pass
     # that did not run the step, or could not read the header, leaves the
     # catalog's as they are)
@@ -784,7 +796,8 @@ def _hand_over(
     """What a pass leaves to do: write its segments, report done the steps
     that found them, then send the analyzed event (keyed by itemId) until the
     broker has taken it. The offset is committed only after that, so the next
-    stage has the event before we forget we processed this item."""
+    stage has the event before we forget we processed this item. While the
+    catalog cannot take the segments, their steps beat as running ones do."""
     event = kafka.build_event(
         item.id,
         step=produce_step,
@@ -794,17 +807,25 @@ def _hand_over(
     )
     segments = result.segments
     held = dict(result.held)
+    beat_every = _heartbeat_seconds()
+    beaten = time.monotonic()
+    refused = False  # no beat after it: it would take a failed step back
 
     def hand_over(producer: Producer) -> Callable[[], None]:
-        nonlocal segments
+        nonlocal segments, beaten, refused
         if segments is not None:
             try:
                 client.upload_segments(item.id, segments)
             except Unavailable:
+                if not refused and time.monotonic() - beaten >= beat_every:
+                    for step in held:
+                        _beat(client, item.id, step)
+                    beaten = time.monotonic()
                 raise
             except Exception as e:
                 # (an empty set too: left in progress, the steps would be
                 # skipped with the title's failure, and never retried)
+                refused = True
                 _fail_steps(client, item.id, tuple(held), e)
                 raise
             segments = None  # taken: not written again

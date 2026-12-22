@@ -643,6 +643,24 @@ def test_a_failing_pass_stops_beating_before_it_reports_failure(monkeypatch, med
     assert len(beats) >= 3 and set(beats[:-1]) == {("silence", "in_progress")}
 
 
+def test_a_pass_that_waits_for_the_segments_write_says_it_is_alive(monkeypatch, media) -> None:
+    # tidb found segments: its step stays in progress while the later passes
+    # run, each of them too short to beat for itself.
+    monkeypatch.setenv("STEP_HEARTBEAT_SECONDS", "0.05")
+    catalog = Catalog(media, {})
+    Detectors(monkeypatch, slow={"blackframe": 0.4})
+    run(monkeypatch, catalog, [event()])
+    time.sleep(0.2)
+    beats = catalog.step_writes("tidb")
+    assert beats[-1] == ("tidb", "done")
+    # its start, a beat at least (a loaded machine gives fewer), its end
+    assert len(beats) >= 3
+    assert set(beats[:-1]) == {("tidb", "in_progress")}
+    # a step that found nothing has its answer, and no beat after it
+    assert catalog.step_writes("chapter")[-1] == ("chapter", "done")
+    assert len(catalog.step_writes("chapter")) == 2
+
+
 @pytest.mark.parametrize(("value", "every"), [(None, 600.0), ("120", 120.0), ("0", 600.0),
                                               ("-5", 600.0), ("soon", 600.0)])
 def test_heartbeat_interval(monkeypatch, value, every: float) -> None:
