@@ -99,10 +99,10 @@ fake catalog and broker stand in for them.
 
 ## What the tests leave unchecked
 
-- The detectors that decode a whole file never run on a file in a test: the pass tests
-  replace them with recorders. `chromaprint` (`fpcalc`) has no test of its own; of
-  `blackframe` and `silence`, `tests/test_silence_markers.py` holds how ffmpeg's messages are
-  read, not what ffmpeg finds in a file; `tests/test_subtitles.py` and
+- The pass tests replace the detectors that decode a whole file with recorders.
+  `chromaprint` (`fpcalc`) has no test of its own; `blackframe` and `silence` run on one
+  made film in `tests/test_silence_markers.py` (skipped without an ffmpeg with libx264),
+  which otherwise holds how ffmpeg's messages are read; `tests/test_subtitles.py` and
   `tests/test_keyframe.py` hold only the parsing and the pure logic, not the ffmpeg runs.
 - `tidb` calls an external API; its tests answer through a mock transport, never the network.
 - The per-item CMAF packager (`packager.py`, shaka-packager, `/api/package/{item_id}`) and the
