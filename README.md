@@ -765,7 +765,16 @@ A title gets at most one segment of a kind (intro, recap, credits,
 preview). Candidates of a kind that overlap are merged; of what is left,
 the one of the most trusted source is kept, and of that source's, the
 longest. The order of trust: `tidb`, `manual`, `chapter`, `chromaprint`,
-`subtitle`, `blackframe`.
+`subtitle`, `blackframe`. For this a black window is as long as it and
+the silences of up to 30 s over it, together; its boundaries are those of
+the table below.
+
+A silence of more than 30 s is a quiet scene only where the sound is back
+well before the end: where the silence ends before 93 % of the runtime.
+One that ends later may be that of quiet credits, with their music, a
+jingle or a last scene after it (the 7 % left are ten minutes of a film of
+2:20 and a minute and a half of an episode of 22 minutes). Without a
+runtime no black window is taken for a dark scene.
 
 A silence is no candidate, however long. What it does:
 
@@ -777,9 +786,9 @@ A silence is no candidate, however long. What it does:
 | up to 30 s, overlapping the segment within 10 s of a boundary | the same |
 | inside a segment, further from both boundaries | nothing |
 | at a boundary of `tidb`, `manual` or `subtitle` | nothing |
-| over 30 s, with sound after it, over a black window that ends in it or up to 10 s after it | a dark scene: the black window is no candidate |
-| over 30 s, over a black window that goes on longer after it | nothing: the black window stays a candidate |
-| over 30 s, to within 10 s of the title's end | nothing: the black window stays a candidate |
+| over 30 s, ending before 93 % of the runtime, over a black window that starts no more than 10 s before it and ends no more than 10 s after it | a dark scene: the black window is no candidate |
+| over 30 s, over a black window that starts or ends more than 10 s outside it | nothing: the black window stays a candidate |
+| over 30 s, ending at 93 % of the runtime or later, or the runtime unknown | nothing: the black window stays a candidate |
 | the first to end an intro's or a recap's length after a chapter too long to be one | that chapter's end ([below](#intro-and-recap-bounds)) |
 
 ## Intro and recap bounds

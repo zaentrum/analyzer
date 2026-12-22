@@ -10,13 +10,14 @@ Responsibility:
   independent sources agree).
 
   Give a title at most one segment of a kind: the one of the source that
-  is trusted most (SOURCE_PRIORITY), the longest of that source's.
+  is trusted most (SOURCE_PRIORITY), the longest of that source's, a black
+  window counted with its pauses (_ranked_length).
 
   Take a silence for what it is, a pause: alone it is no segment, however
   long. One at a boundary another pipeline found supports it, and moves it
-  by a few seconds at most (_with_pauses). A long one is a quiet scene,
-  and a black window in it a dark scene, not where the credits start
-  (_dark_scene).
+  by a few seconds at most (_with_pauses). A long one with the sound back
+  well before the end is a quiet scene, and a black window in it a dark
+  scene, not where the credits start (_dark_scene).
 
   Keep intros and recaps a plausible length (SPAN_MS, MAX_RUNTIME_SHARE).
   A candidate too long to be one is dropped before it can stretch the
@@ -92,6 +93,12 @@ MOVED_BY_PAUSES = ("chapter", "chromaprint", "blackframe")
 # which the subtitle pipeline takes a stretch without dialogue for more than
 # a pause (INTRO_MIN_GAP_MS).
 QUIET_SCENE_MS = 30_000
+# A quiet scene has its sound back well before the end: a long silence that
+# runs to this share of the runtime or past it may well be that of quiet
+# credits, with their music, a jingle or a last scene after it. The 7 % that
+# are left are ten minutes of a film of 2:20 and a minute and a half of an
+# episode of 22 minutes.
+SOUND_BACK_SHARE = 0.93
 
 
 def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dict]:
@@ -137,8 +144,8 @@ def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dic
     # visually distracting and not what the user wants. Keep the segment
     # from the highest-priority source per kind (so a chromaprint credit
     # roll beats a black window), using the longest segment from that
-    # source if multiple exist. An intro or a recap must be a plausible
-    # length (SPAN_MS) to be kept.
+    # source if multiple exist (_ranked_length). An intro or a recap must
+    # be a plausible length (SPAN_MS) to be kept.
     canonical_kinds = ("intro", "recap", "credits", "preview")
     canonical = [s for s in merged if s["kind"] not in canonical_kinds]
     for kind in canonical_kinds:
@@ -148,7 +155,7 @@ def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dic
         candidates.sort(
             key=lambda s: (
                 -SOURCE_PRIORITY.get(s["source"], 0),
-                -(s["endMs"] - s["startMs"]),
+                -_ranked_length(s, silences),
             )
         )
         canonical.append(candidates[0])
@@ -192,23 +199,40 @@ def _overlap(a: dict, b: dict) -> bool:
 
 def _dark_scene(seg: dict, silences: list[dict], duration_ms: int | None) -> bool:
     """Whether `seg` is a black window in a quiet scene (QUIET_SCENE_MS): a
-    dark scene, or the dark of one, after which the film goes on. One that
-    stays black well after the sound is back is a roll on black, with its
-    music, and a silence that runs to the title's end is no scene: nothing
-    goes on after it, so the black at its start may well be where the
-    credits start."""
-    if seg["source"] != "blackframe":
+    dark scene, or the dark of one, after which the film goes on. Black that
+    starts well before the silence, or stays well after it, is more than
+    that scene's: a roll on black, with its music. A silence that doesn't
+    end before SOUND_BACK_SHARE of the runtime is no scene's (quiet
+    credits), and without a runtime none can be told to be one."""
+    if seg["source"] != "blackframe" or duration_ms is None:
         return False
+    back_by = int(duration_ms * SOUND_BACK_SHARE)
     for quiet in silences:
-        if quiet["endMs"] - quiet["startMs"] <= QUIET_SCENE_MS or not _overlap(seg, quiet):
-            continue
-        if seg["endMs"] > quiet["endMs"] + PAUSE_REACH_MS:
-            continue
-        if duration_ms is None or quiet["endMs"] < duration_ms - PAUSE_REACH_MS:
+        if (quiet["endMs"] - quiet["startMs"] > QUIET_SCENE_MS and quiet["endMs"] < back_by
+                and _overlap(seg, quiet)
+                and seg["startMs"] >= quiet["startMs"] - PAUSE_REACH_MS
+                and seg["endMs"] <= quiet["endMs"] + PAUSE_REACH_MS):
             log.info("fuser.dark_scene", start_ms=seg["startMs"], end_ms=seg["endMs"],
                      silence_ms=quiet["endMs"] - quiet["startMs"])
             return True
     return False
+
+
+def _pauses(seg: dict, silences: list[dict]) -> list[dict]:
+    """The silences over `seg` that are short enough to be pauses."""
+    return [p for p in silences
+            if p["endMs"] - p["startMs"] <= QUIET_SCENE_MS and _overlap(seg, p)]
+
+
+def _ranked_length(seg: dict, silences: list[dict]) -> int:
+    """The length `seg` is ranked by among those of its source. A black
+    window counts from the first to the last moment it or a pause over it
+    covers: at a fade the picture can be back long before the sound, and a
+    short black later on isn't to win for that. Its boundaries stay."""
+    covering = [seg]
+    if seg["source"] == "blackframe":
+        covering += _pauses(seg, silences)
+    return max(s["endMs"] for s in covering) - min(s["startMs"] for s in covering)
 
 
 def _with_pauses(seg: dict, silences: list[dict], duration_ms: int | None) -> dict:
@@ -220,9 +244,8 @@ def _with_pauses(seg: dict, silences: list[dict], duration_ms: int | None) -> di
     if seg["source"] not in MOVED_BY_PAUSES:
         return seg
     start, end = seg["startMs"], seg["endMs"]
-    pauses = [p for p in silences
-              if p["endMs"] - p["startMs"] <= QUIET_SCENE_MS and _overlap(seg, p)
-              and (p["startMs"] <= start + PAUSE_REACH_MS or p["endMs"] >= end - PAUSE_REACH_MS)]
+    pauses = [p for p in _pauses(seg, silences)
+              if p["startMs"] <= start + PAUSE_REACH_MS or p["endMs"] >= end - PAUSE_REACH_MS]
     if not pauses:
         return seg
     moved = {

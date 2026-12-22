@@ -48,6 +48,28 @@ def test_canonical_keeps_highest_priority_per_kind() -> None:
     assert result[0]["source"] == "chromaprint"
 
 
+@pytest.mark.parametrize(("black", "silences"), [
+    ((5400_000, 5500_000), [(5450_000, 5600_000)]),
+    ((5400_000, 5600_000), [(5500_000, 5650_000), (6100_000, 6200_000)]),
+])
+def test_long_silences_leave_a_black_window_the_credits_without_a_runtime(
+    black: tuple[int, int], silences: list[tuple[int, int]],
+) -> None:
+    bf = {"kind": "credits", "startMs": black[0], "endMs": black[1],
+          "source": "blackframe", "confidence": 0.70}
+    quiet = [{"kind": "credits", "startMs": start, "endMs": end,
+              "source": "silence", "confidence": 0.30} for start, end in silences]
+    assert merge([[bf], quiet]) == [bf]
+
+
+def test_a_silence_as_long_as_an_intro_leaves_the_credits_alone_in_the_result() -> None:
+    intro = {"kind": "intro", "startMs": 0, "endMs": 90_000, "source": "silence",
+             "confidence": 0.4}
+    credits = {"kind": "credits", "startMs": 5400_000, "endMs": 5500_000,
+               "source": "blackframe", "confidence": 0.7}
+    assert merge([[intro], [credits]]) == [credits]
+
+
 def test_preview_kind_round_trips() -> None:
     # `preview` is the TIDB nomenclature for the post-credits
     # next-episode teaser. Make sure the fuser carries it through;

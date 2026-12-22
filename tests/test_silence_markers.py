@@ -105,16 +105,100 @@ def test_credits_without_a_sound_to_the_end_keep_their_black_start(monkeypatch) 
         ("credits", 8_100_000, 8_103_000, "blackframe")]
 
 
-def test_a_roll_on_black_after_a_quiet_last_scene_is_the_credits(monkeypatch) -> None:
+@pytest.mark.parametrize(("quiet", "roll"), [
+    ((7_960.0, 8_005.0), (8_000.0, 8_300.0)),
+    ((7_460.0, 7_505.0), (7_500.0, 7_800.0)),  # the sound is back before 93 % of the runtime
+])
+def test_a_roll_on_black_after_a_quiet_last_scene_is_the_credits(
+    monkeypatch, quiet: Window, roll: Window,
+) -> None:
     # The last scene is silent for 45 s, the picture goes, and the music
     # starts over the black: the black goes on well after the silence.
-    assert _markers(monkeypatch, "movie", [(7_960.0, 8_005.0)], [(8_000.0, 8_300.0)]) == [
-        ("credits", 8_000_000, 8_300_000, "blackframe")]
+    assert _markers(monkeypatch, "movie", [quiet], [roll]) == [
+        ("credits", int(roll[0] * 1000), int(roll[1] * 1000), "blackframe")]
 
 
 def _seg(kind: str, start: int, end: int, source: str, confidence: float) -> dict:
     return {"kind": kind, "startMs": start, "endMs": end, "source": source,
             "confidence": confidence, "label": None}
+
+
+def _credits(blacks: list[Window], silences: list[Window],
+             runtime_s: int | None = FILM_S) -> list[tuple[float, float]]:
+    """The credits of black and silent windows, in seconds, through the fuser."""
+    found = [_seg("credits", int(s * 1000), int(e * 1000), source, confidence)
+             for windows, source, confidence in ((blacks, "blackframe", 0.70),
+                                                 (silences, "silence", 0.40))
+             for s, e in windows]
+    ms = None if runtime_s is None else runtime_s * 1000
+    return [(s["startMs"] / 1000, s["endMs"] / 1000)
+            for s in merge([found], duration_ms=ms) if s["kind"] == "credits"]
+
+
+@pytest.mark.parametrize(("roll", "quiet"), [
+    ((8_040, 8_340), (8_300, 8_335)),
+    ((7_000, 7_300), (7_260, 7_295)),  # the sound is back before 93 % of the runtime
+])
+def test_a_roll_on_black_whose_music_ends_in_silence_is_the_credits(
+    roll: Window, quiet: Window,
+) -> None:
+    assert _credits([roll], [quiet]) == [roll]
+
+
+@pytest.mark.parametrize(("black_start", "found"), [
+    (7_250.0, []),                    # 10 s before the silence: a dark scene in it
+    (7_249.0, [(7_249.0, 7_300.0)]),  # more than 10 s before: no dark scene of that silence
+])
+def test_black_that_starts_well_before_a_silence_is_no_dark_scene_in_it(
+    black_start: float, found: list,
+) -> None:
+    assert _credits([(black_start, 7_300.0)], [(7_260.0, 7_295.0)]) == found
+
+
+@pytest.mark.parametrize(("runtime_s", "black", "quiet"), [
+    (8_400, (8_040.0, 8_044.0), (8_042.0, 8_100.0)),  # the music starts 56 s late
+    (1_320, (1_260.0, 1_262.5), (1_261.0, 1_295.0)),  # an episode's quiet credits, then a jingle
+])
+def test_a_fade_followed_by_quiet_credits_is_the_credits(
+    runtime_s: int, black: Window, quiet: Window,
+) -> None:
+    assert _credits([black], [quiet], runtime_s) == [black]
+
+
+def test_an_earlier_window_does_not_beat_a_fade_followed_by_quiet_credits() -> None:
+    fade = (8_040.0, 8_043.5)
+    assert _credits([(7_300.0, 7_303.0), fade], [(8_040.0, 8_085.0)]) == [fade]
+
+
+@pytest.mark.parametrize(("quiet_end", "found"), [
+    (7_811.0, []),                    # the sound is back before 93 % of 8400 s: a dark scene
+    (7_812.0, [(7_760.0, 7_764.0)]),  # at 93 %: no dark scene
+])
+def test_a_quiet_scene_has_its_sound_back_before_93_percent_of_the_runtime(
+    quiet_end: float, found: list,
+) -> None:
+    assert _credits([(7_760.0, 7_764.0)], [(7_750.0, quiet_end)]) == found
+
+
+def test_without_a_runtime_no_black_window_is_a_dark_scene() -> None:
+    black = (7_210.0, 7_214.0)
+    assert _credits([black], [(7_195.0, 7_260.0)], runtime_s=None) == [black]
+
+
+@pytest.mark.parametrize(("runtime_s", "fade", "quiet", "later"), [
+    (8_400, (8_040.0, 8_043.5), (8_040.0, 8_065.0), (8_390.0, 8_400.0)),
+    (2_700, (2_580.0, 2_583.0), (2_581.0, 2_601.0), (2_690.0, 2_696.0)),
+])
+def test_a_short_black_later_on_does_not_beat_the_fade_with_its_pause(
+    runtime_s: int, fade: Window, quiet: Window, later: Window,
+) -> None:
+    # Ranked with its pause; the marker's boundaries stay the fade's.
+    assert _credits([fade, later], [quiet], runtime_s) == [fade]
+
+
+def test_a_silence_of_more_than_30_s_does_not_count_for_the_ranking() -> None:
+    longer = (8_390.0, 8_400.0)
+    assert _credits([(8_040.0, 8_043.5), longer], [(8_040.0, 8_085.0)]) == [longer]
 
 
 @pytest.mark.parametrize(("pause", "found"), [
