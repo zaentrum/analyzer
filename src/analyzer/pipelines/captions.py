@@ -52,8 +52,12 @@ the read as a whole) or is
 stopped; when the file gives no length, or frames without presentation times
 (a raw stream); when its records state no length of its picture; when its
 picture's span as its records state it can't be the video's: the end of its
-last video packet lies more than a frame step and END_SLACK_S (0.5 s) from
-where that span ends, or its first frame decoded from where it starts (the
+last video packet lies more than a frame step and END_SLACK_S (0.5 s) past
+where that span ends, or that far before it and isn't proven the picture's
+own end (a Matroska file whose sound runs on after the picture, told by their
+DURATION tags as the plan's soundTail has it and borne out by the file:
+_ends_first; the span then ends where the picture's tag says, and the windows
+are placed over that), or its first frame decoded from where it starts (the
 plan's end tolerance, at both ends: the frame step the header probe's
 avg_frame_rate gives, else its r_frame_rate only where that is exactly 0/0,
 each num/den in digits alone; a probe that states no such rate, or one below
@@ -132,6 +136,7 @@ from itertools import pairwise
 
 import structlog
 
+from . import matroska
 from .chapters import STORAGE_ERRORS
 
 log = structlog.get_logger(__name__)
@@ -236,6 +241,10 @@ END_SLACK_S = 0.5
 # started again, read as one that wrapped). One way only: a dark first frame
 # is small, and makes the bytes last longer.
 BITRATE_FACTOR = 10.0
+# A picture that ends before the end its records state is read only as the
+# plan's soundTail has it, and where the read proves it besides (_ends_first):
+# at most this long before that end (the plan's soundTail maxS).
+SOUND_TAIL_MAX_S = 10.0
 
 # The closed lists: what the read knows how to see, each entry for a reason
 # the README's tables give. A file that meets anything off them is read as
@@ -379,6 +388,17 @@ def whole_args(stream: int = 0) -> list[str]:
         "frame=pts_time,best_effort_timestamp_time,pkt_size,interlaced_frame,repeat_pict"
         ":frame_side_data=side_data_type:stream=closed_captions,nb_read_packets",
         "-of", "json",
+    ]  # fmt: skip
+
+
+def tail_args(at: float) -> list[str]:
+    """ffprobe's arguments to list every stream's packets from the time at
+    (seeking to the picture's last keyframe before it) to the end of the file,
+    none decoded: whose each is, its times and its duration."""
+    return [
+        "-v", "error", "-threads", str(THREADS), "-read_intervals", f"{at:.3f}%",
+        "-show_entries", "packet=codec_type,stream_index,pts_time,dts_time,duration_time",
+        "-of", "csv=p=0",
     ]  # fmt: skip
 
 
@@ -868,7 +888,12 @@ def read(
             )
         done.step_from = stated
         done.step = step
-        last = _check_length(run, first, length, end, step, whose, done.file_size)
+        records_end = end
+        # from here on the span's end is the plan's: the records', or, of a
+        # picture proven to end before it, the end its own tag gives it
+        last, end, sound_to = _check_length(
+            run, first, head, film, length, end, step, whose, done.file_size
+        )
         # the plan's gop and a whole read's leading pictures, of a listing of
         # the first packets held to what it must be (keys)
         gop, leading = run.keys(step, place, end)
@@ -883,8 +908,8 @@ def read(
         # max(10 s, the GOP and 0.5 s) either way; of a GOP of 0 a window
         # counts only at its own place, and no keyframe before it counts
         slack = place_slack(gop, step)
-        # the start window, then the others over the picture's span as its
-        # records state it, its end held to the video's last packet
+        # the start window, then the others over the picture's span as the
+        # plan has it, its end held to the video's last packet
         start = _window(
             0.0, place, first, packets, [], run.keyframe_before(place, first, gop), slack
         )
@@ -942,7 +967,11 @@ def read(
     done.start_packet = done.windows[0].start_packet
     done.seconds = time.monotonic() - t0
     said = next((w.said for w in done.windows if w.said), "")
-    done.note = ("windows: " + "; ".join(str(w) for w in done.windows)
+    short = "" if sound_to is None else (
+        f"its picture ends at {last:.3f} s, before the {records_end:.3f} s its records state "
+        f"({whose}), as its own tag says ({end:.3f} s); its sound runs to {sound_to:.3f} s; "
+    )  # fmt: skip
+    done.note = (short + "windows: " + "; ".join(str(w) for w in done.windows)
                  + (f"; ffprobe said: {said}" if said else ""))[:500]  # fmt: skip
     failed = [w for w in done.windows if w.error]
     if any(w.captions for w in done.windows) or done.caption_streams:
@@ -1187,19 +1216,25 @@ def _seconds(v: object) -> float | None:
 def _check_length(
     run: _Runner,
     first: _Look,
+    head: dict,
+    film: dict,
     length: float,
     end: float,
     step: float,
     whose: str,
     size: int | None,
-) -> float:
-    """The end of the video's last packet (its presentation time and its
-    duration), listed from where the picture's span as its records state it
-    ends (end); fail the read (_Failed) when that end can't be its video's:
-    its last video packet ends further from it than a frame step and
-    END_SLACK_S, or the file's bytes at
-    the bitrate of its first frames last less than a BITRATE_FACTOR-th of
-    the length the file gives."""
+) -> tuple[float, float, float | None]:
+    """(last, plan_end, sound_to): the end of the video's last packet (its
+    presentation time and its duration), listed from where the picture's span
+    as its records state it ends (end); the end the span is held to from here
+    on, which is that one; and None. Where the picture ends before it and that
+    is proven its own end (_ends_first), plan_end is what its own tag gives it
+    and sound_to how far the file's sound runs.
+    Fail the read (_Failed) when the end can't be its video's: its last video
+    packet ends further from it than a frame step and END_SLACK_S and it isn't
+    proven the picture's own end, or the file's bytes at the bitrate of its
+    first frames last less than a BITRATE_FACTOR-th of the length the file
+    gives."""
     rate = _bytes_per_second(first)
     if rate and size and length > BITRATE_FACTOR * (size / rate):
         raise _Failed(
@@ -1215,14 +1250,97 @@ def _check_length(
             f"{whose})",
             False,
         )
-    if abs(last - end) > slack:
-        raise _Failed(
-            f"its picture ends at {end:.3f} s as its records state it ({whose}), its last video "
-            f"packet read there ends at {last:.3f} s: more than a frame step ({step:.3f} s) and "
-            f"{END_SLACK_S:g} s apart",
-            False,
+    if abs(last - end) <= slack:
+        return last, end, None
+    apart = (
+        f"its picture ends at {end:.3f} s as its records state it ({whose}), its last video "
+        f"packet read there ends at {last:.3f} s: more than a frame step ({step:.3f} s) and "
+        f"{END_SLACK_S:g} s apart"
+    )
+    if last > end:
+        raise _Failed(apart, False)
+    told, sound_to, why = _ends_first(run, head, film, last, end, slack)
+    if why:
+        raise _Failed(f"{apart}; not proven the picture's own end: {why}", False)
+    log.info("captions.picture_ends_first", path=run.path, picture_end=last, tag_end=told,
+             records_end=end, sound_end=sound_to)  # fmt: skip
+    return last, told, sound_to
+
+
+def _ends_first(
+    run: _Runner, head: dict, film: dict, last: float, end: float, slack: float
+) -> tuple[float, float, str | None]:
+    """(told, sound_to, why) of a picture whose last packet read ends before the
+    end its records state: why None where told is where the picture's own tag
+    says it ends, that packet is proven to be its last, and the file's sound
+    runs on to sound_to. All of it must hold:
+
+    as the plan's soundTail has it: the file is Matroska, its picture states no
+    duration, its tag (_tag_end) lies more than the end tolerance and at most
+    SOUND_TAIL_MAX_S before end, and a sound's own tag says it runs to end,
+    within the tolerance;
+
+    and as this read proves it: the last video packet read ends within the
+    tolerance of the picture's tag, the file holds every byte its segment says
+    (matroska.missing), and a listing of every stream to the file's end ends
+    the picture at the same packet, its sound reaches end, and ffprobe says
+    nothing."""
+
+    def no(why: str) -> tuple[float, float, str]:
+        return 0.0, 0.0, why
+
+    fmt = head.get("format") if isinstance(head.get("format"), dict) else {}
+    if fmt.get("format_name") != CONTAINERS[0]:
+        return no("only a Matroska file can show it")
+    if _seconds(film.get("duration")) is not None:
+        return no("its picture states a duration of its own")
+    told = _tag_end(film)
+    if told is None:
+        return no("its picture has no DURATION tag that tells where it ends")
+    if not slack < end - told <= SOUND_TAIL_MAX_S:
+        return no(
+            f"its picture's DURATION tag says it runs to {told:.3f} s, which isn't between "
+            f"{slack:.3f} s and {SOUND_TAIL_MAX_S:g} s before the end its records state"
         )
-    return last
+    if abs(last - told) > slack:
+        return no(f"its picture's DURATION tag says it runs to {told:.3f} s, not to that packet")
+    sounds = [
+        _tag_end(s)
+        for s in head.get("streams") or []
+        if isinstance(s, dict) and s.get("codec_type") == "audio"
+    ]
+    if not any(t is not None and abs(t - end) <= slack for t in sounds):
+        return no("no sound's DURATION tag says it runs to the end its records state")
+    try:
+        why = matroska.missing(run.path)
+    except OSError as e:
+        raise _Failed(f"its file could not be read: {e.strerror or e}", True) from e
+    if why:
+        return no(why)
+    picture, sound = run.tail(end)
+    if picture != last:
+        ends = "nowhere" if picture is None else f"at {picture:.3f} s"
+        return no(f"a listing of every stream ends its picture {ends}")
+    if sound is None or sound < end - slack:
+        ends = "none is listed there" if sound is None else f"it ends at {sound:.3f} s"
+        return no(f"its sound doesn't run to the end its records state: {ends}")
+    return told, sound, None
+
+
+def _tag_end(st: dict) -> float | None:
+    """The end Matroska's tags give a stream of the header probe, in seconds,
+    as the plan's soundTail reads it: the longest of its tags that start
+    DURATION, each a time h:mm:ss.f as a text; None where it has none, or one
+    that is no such time."""
+    tags = st.get("tags") if isinstance(st.get("tags"), dict) else {}
+    ends = []
+    for key, value in tags.items():
+        if key.upper().startswith("DURATION"):
+            m = _TAG_TIME.fullmatch(value) if isinstance(value, str) else None
+            if m is None:
+                return None
+            ends.append(int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]))
+    return max(ends, default=None)
 
 
 def _window(
@@ -1396,6 +1514,8 @@ _TIME = r"(-?[0-9]+(?:\.[0-9]+)?|N/A)"
 _KEYS_LINE = re.compile(rf"{_TIME},([K_][D_][C_])")
 _LIST_LINE = re.compile(rf"{_TIME},{_TIME},([K_][D_][C_])")
 _END_LINE = re.compile(rf"{_TIME},{_TIME},{_TIME}")
+_TAIL_LINE = re.compile(rf"([a-z]+),([0-9]+),{_TIME},{_TIME},{_TIME}")
+_TAG_TIME = re.compile(r"([0-9]{1,6}):([0-5][0-9]):([0-5][0-9](?:\.[0-9]{1,12})?)")
 
 
 def _shows(look: _Look) -> bool:
@@ -1715,6 +1835,42 @@ class _Runner:
             if t is not None:
                 ends.append(t + (_float(dur) or 0.0))
         return round(max(ends), 6) if ends else None
+
+    def tail(self, at: float) -> tuple[float | None, float | None]:
+        """(picture, sound): where the last video packet of the film ends, and
+        the last audio packet, of every stream's packets read from the time at
+        to the end of the file (tail_args), as last_pts counts an end; None for
+        none. Read line by line, two times held. A line that is no packet's,
+        and anything it says on stderr, fails the read."""
+        ends: dict[bool, float | None] = {True: None, False: None}
+
+        def feed(line: str) -> bool:
+            if not line.strip():
+                return False
+            m = _TAIL_LINE.fullmatch(_fields(line))
+            if m is None:
+                raise _Failed(
+                    f"the listing of its streams' end is no listing of packets "
+                    f"({line.strip()[:40]!r})",
+                    False,
+                )
+            kind, index, pts, dts, dur = m.groups()
+            film = kind == "video" and int(index) == self.stream
+            if not film and kind != "audio":
+                return False
+            t = _float(pts) if _float(pts) is not None else _float(dts)
+            if t is not None:
+                end = round(t + (_float(dur) or 0.0), 6)
+                was = ends[film]
+                ends[film] = end if was is None else max(was, end)
+            return False
+
+        why = self._stream(tail_args(at), feed)
+        if why:
+            raise _Failed(
+                f"the listing of its streams' end said: {why}", bool(STORAGE_ERRORS.search(why))
+            )
+        return ends[True], ends[False]
 
     def scan(self, at: float | None, packets: int) -> bool:
         """Whether the bytes of `packets` packets from the time at hold an

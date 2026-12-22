@@ -343,7 +343,9 @@ The read then decodes 48 video packets, about two seconds of a film, in
 each of its windows, and nothing else of the file, with the pipeline's
 ffprobe 7.1 at nice 10 and one decoding thread: a frame whose SEI or user
 data carries captions has the side data `ATSC A53 Part 4 Closed Captions`,
-and 7.1 gives the stream's `closed_captions=1` once it decoded one. 7.1's
+and 7.1 gives the stream's `closed_captions=1` once it decoded one. (A
+picture that ends before the recorded length has its file's tail listed as
+well, none decoded.) 7.1's
 HEVC decoder exports them only from a prefix SEI: an HEVC window none of
 whose frames shows captions has the bytes of its packets read as well, none
 decoded, for the A53 payload (`GA94`, then type 3), where a suffix SEI holds
@@ -413,7 +415,8 @@ rate below one frame a second (the plan's `minRate`; `0/1` among them): the
 read fails, as the catalog can't know a step a read would measure. A picture whose records state it starts late, or ends
 before its file (an MP4's track does), is sampled where it is; one whose
 records give the file's length (a Matroska film states none of its own)
-and that ends early fails the read (below). Each window is placed at its
+and that ends early is read only where that end is proven its own
+([below](#a-picture-that-ends-before-the-recorded-length)). Each window is placed at its
 share of the span from its start, and read from the keyframe nearest its
 point: the one before it where the container's index says so (Matroska,
 MP4), the first after it where it doesn't (a transport stream). A window
@@ -442,7 +445,7 @@ A read fails as a whole (`{"error", "ffprobe"}` on the wire) when:
 | the file | isn't there, ffprobe can't open it, finds no video stream in it |
 | its frames | have no presentation times: a raw elementary stream is never read (its container, `h264` or `hevc`, is off the list besides) |
 | its length | the file gives none to place the windows by |
-| its span and its last packet | its records state no start of its picture (neither its `start_time` nor the format's), no length (neither its `duration`, nor the claim's `durationMs`, nor the format's duration), or its header probe no frame rate (no `avg_frame_rate` of `num/den` in digits, nor an `r_frame_rate` of that form where the average is `0/0`): no plan; or the end of the last video packet (its presentation time, else its decoding time: AVI gives none, and its duration where it says one) listed from where the span its records state ends, none decoded, to a frame step, 0.5 s and 5 s past it (no count of packets bounds it: a last group of pictures is listed whole), ends more than a frame step and 0.5 s from there (a header that says a tenth of the film, a picture that ends before its file where its records give the file's length) |
+| its span and its last packet | its records state no start of its picture (neither its `start_time` nor the format's), no length (neither its `duration`, nor the claim's `durationMs`, nor the format's duration), or its header probe no frame rate (no `avg_frame_rate` of `num/den` in digits, nor an `r_frame_rate` of that form where the average is `0/0`): no plan; or the end of the last video packet (its presentation time, else its decoding time: AVI gives none, and its duration where it says one) listed from where the span its records state ends, none decoded, to a frame step, 0.5 s and 5 s past it (no count of packets bounds it: a last group of pictures is listed whole), ends more than a frame step and 0.5 s past there (a header that says a tenth of the film), or that far before it and isn't [proven the picture's own end](#a-picture-that-ends-before-the-recorded-length) |
 | the plan's own limits | a stated frame rate below one frame a second (no plan; `r_frame_rate` stands in only where `avg_frame_rate` is exactly `0/0`); a group of pictures longer than 1200 frame steps (longer than the packets it was listed from; the read says its `gop` all the same); a short picture's whole read whose packets × its frame step fall short of its span less a frame step and 0.5 s, or one with a frame it can't place in time |
 | a number that isn't finite | NaN or Infinity, in an answer of ffprobe or of the catalog: refused, never taken for a number; none is ever sent |
 | its span and its first frame | the first frame its start decoded lies more than a frame step and 0.5 s from where its records state its picture starts (a file cut inside a group of pictures, whose first pictures don't decode; a start time that isn't its picture's) |
@@ -593,6 +596,45 @@ stored probe, record length and file size the catalog holds it to, and what
 the analyzer means by it (`none`, `captions`, `unscanned` or `not known`).
 A test of the catalog's can take those bodies through its own handler.
 `CAPTIONS_REPORTS_WRITE=1` writes the fixture again.
+
+### A picture that ends before the recorded length
+
+A Matroska film states no length of its own picture, so its records give the
+file's: the longest stream's. Where the sound runs on past the picture, the
+last video packet ends before the recorded length, as it does in a file that
+was cut short. Such a picture is read only where the caption-window plan's
+`soundTail` takes it (`zaentrum/schemas`, `library/v2/caption-windows.json`;
+the copy vendored as `tests/caption-windows.json` is older and doesn't have
+it), and the file bears it out. All of it must hold:
+
+| `soundTail` | |
+|---|---|
+| the container | Matroska |
+| the picture | states no `duration` of its own |
+| the picture's `DURATION` tags (every tag that starts so) | are times `h:mm:ss.f`; the longest is where the picture ends |
+| that end | lies more than a frame step and 0.5 s, and 10 s at most, before the recorded end |
+| a sound's own `DURATION` tags | end within a frame step and 0.5 s of the recorded end (a subtitle's don't count) |
+
+| the file | |
+|---|---|
+| the last video packet | ends within a frame step and 0.5 s of the tag |
+| its size | is what its segment states, or more (`pipelines/matroska.py`): a cut file is shorter, one written to a stream states none |
+| a listing of every stream's packets, from the recorded end to the file's | ends the picture at the same packet, its sound reaches the recorded end, and ffprobe says nothing |
+
+Everything else fails the read as before, with what was missing after its two
+ends. That leaves kept, among others: sound that runs on more than 10 s, a
+subtitle alone that runs on, a length in a header that no sound reaches, any
+other container.
+
+The span of such a read ends where the picture does: the windows are placed
+over it, `span.end` says it, and so do the read's note and log
+(`captions.picture_ends_first`). A picture whose last packet reaches the
+recorded end is read as before, whatever its tags say.
+
+The catalog holds `span.end` to the end its own records give within a frame
+step and 0.5 s. Until its records follow `soundTail` too, it keeps such a read
+as a failed one, and the original stays (captions or fields a window found are
+kept all the same).
 
 ### The closed lists
 
@@ -1013,7 +1055,7 @@ src/analyzer/captions_backfill.py # the captions backfill: the closed captions o
 src/analyzer/config.py            # env-driven config
 src/analyzer/katalog.py           # catalog API client (claim, upsert step, fail, picture areas, chapters, captions)
 src/analyzer/packager.py          # per-item CMAF packager (shaka-packager, HEVC passthrough)
-src/analyzer/pipelines/           # chapters, captions, silence, blackframe, subtitles, chromaprint, tidb, fuser
+src/analyzer/pipelines/           # chapters, captions, matroska, silence, blackframe, subtitles, chromaprint, tidb, fuser
 src/analyzer/pipelines/picture/   # the picture area: sources, planes, rules, its own process
 k8s/                              # Deployment, Service, ServiceAccount, ServiceMonitor, GrafanaDashboard
 Dockerfile

@@ -84,9 +84,13 @@ class Video:
     bytes_captions: list[list[float]] = field(default_factory=list)
     # the file's chapters, as the header probe lists them (-show_entries chapter=id)
     chapters: int = 0
+    # where the file's other streams end, by their codec_type ("audio",
+    # "subtitle"): their packets, which the listing of every stream gives
+    # beside the picture's
+    runs_on: dict[str, float] = field(default_factory=dict)
     # what it says on stderr, by the kind of run ("header", "decode", "keys",
-    # "list", "end", "scan"; "keys-at": a keyframe scan from a window's point
-    # alone), answering all the same, exit 0
+    # "list", "end", "tail", "scan"; "keys-at": a keyframe scan from a window's
+    # point alone), answering all the same, exit 0
     said: dict[str, str] = field(default_factory=dict)
     # spans whose decoded frames have no time
     untimed: list[list[float]] = field(default_factory=list)
@@ -139,6 +143,7 @@ entries = args[args.index("-show_entries") + 1] if "-show_entries" in args else 
 kind = ("header" if entries.startswith("format=") else "scan" if "-show_data" in args else
         "list" if entries == "packet=pts_time,dts_time,flags" else
         "keys" if entries in ("packet=flags", "packet=pts_time,flags") else
+        "tail" if entries.startswith("packet=codec_type") else
         "end" if entries.startswith("packet=pts_time") else "decode")
 sys.stderr.write(v.get("said", {{}}).get(kind, ""))
 if kind == "keys" and not args[args.index("-read_intervals") + 1].startswith("%"):
@@ -189,6 +194,8 @@ keys = [k for k in (v["start_time"] + v["first_key"] + i * gop
                     for i in range(int((v["length"] - v["first_key"]) / gop) + 1)) if k < end]
 listing = entries == "packet=pts_time,dts_time,flags"
 ends = entries.startswith("packet=pts_time") and not listing and entries != "packet=pts_time,flags"
+tail = kind == "tail"  # every stream's packets, to the file's end
+ends = ends or tail
 def land(t):
     # the end's packets are read where the file ends, whatever the clock
     if t is None or (v["lands"] == "start" and not ends):
@@ -203,6 +210,15 @@ def land(t):
 at = land(float(point) if point else None)
 times = [at + i * step for i in range(int(round((end - at) * v["fps"])))]
 times = [t for t in times if bound is None or t < bound][:count]
+if tail:  # each packet's stream, its times and its duration
+    lines = [f"video,0,{{t:.6f}},{{t:.6f}},{{step:.6f}}" for t in times]
+    for i, (of, until) in enumerate(sorted(v["runs_on"].items()), 1):
+        # a second a packet, the last one ending where the stream ends
+        n = max(int(until - at) + 1, 1)
+        lines += [f"{{of}},{{i}},{{until - k - 1:.6f}},{{until - k - 1:.6f}},1.000000"
+                  for k in reversed(range(n))]
+    print("\\n".join(lines))
+    sys.exit(0)
 if ends:  # each packet's time, and its duration where the listing asks for it
     dur = f",{{step:.6f}}" if "duration_time" in entries else ""
     print("\\n".join(f"{{t:.6f}},{{t:.6f}}{{dur}}" for t in times))

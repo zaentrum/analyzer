@@ -177,6 +177,27 @@ def clips(tmp_path_factory) -> dict[str, Path]:
     i = mkv.find(bytes([0x44, 0x89, 0x88]))  # Duration, an 8-byte float
     mkv[i + 3:i + 11] = struct.pack(">d", 30_000.0)
     at("short-header.mkv").write_bytes(bytes(mkv))
+    # sound, and in one a subtitle alone, that run on 8 s past the picture, and
+    # sound 25 s past it (more than the plan's soundTail takes); the first cut
+    # inside the sound, a file whose picture was cut, and one whose header says
+    # 8 s more than any stream has
+    srt = d / "late.srt"
+    srt.write_text("1\n00:05:02,000 --> 00:05:08,000\nlast\n")
+    for name, more, extra in (("sound-longer.mkv", 8, []), ("sound-longer.mp4", 8, []),
+                              ("sound-far-longer.mkv", 25, []),
+                              ("subs-longer.mkv", 0, ["-i", str(srt), "-map", "2:s"])):
+        sound = f"sine=frequency=440:sample_rate=48000:duration={LONG + more}"
+        _ff("-framerate", "25", "-i", str(raw), "-f", "lavfi", "-i", sound, *extra, "-map", "0:v",
+            "-map", "1:a", "-c:v", "copy", *audio, str(at(name)))
+    whole = c["sound-longer.mkv"].read_bytes()
+    at("cut-in-sound.mkv").write_bytes(whole[:-20_000])
+    short = c["h264.mkv"].read_bytes()
+    at("cut.mkv").write_bytes(short[: len(short) * 9 // 10])
+    long_header = bytearray(short)
+    i = long_header.find(bytes([0x44, 0x89, 0x88]))
+    (says,) = struct.unpack(">d", long_header[i + 3:i + 11])
+    long_header[i + 3:i + 11] = struct.pack(">d", says + 8_000.0)
+    at("long-header.mkv").write_bytes(bytes(long_header))
     c["raw-cc"], c["raw-plain"] = cc, raw
     _ff("-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25:duration=8", *X264,
         "-a53cc", "1", str(at("short.mkv")))
@@ -265,6 +286,36 @@ def test_a_header_that_says_a_tenth_of_the_length_fails_the_read_never_none(clip
     assert (r.ok, r.captions, r.unreadable) == (False, None, True), r.note
     # its record takes the header's 30 s, and the picture runs on past it
     assert r.error.startswith("its picture ends at 30.000 s as its records state it"), r.error
+
+
+def test_a_picture_that_ends_before_the_sound_is_read_to_its_own_end(clips) -> None:
+    r = read(clips["sound-longer.mkv"])
+    assert (r.ok, r.captions, r.error) == (True, False, None)
+    assert r.span["start"] == 0.0 and r.span["end"] == pytest.approx(LONG, abs=0.05)
+    assert r.duration == pytest.approx(LONG + 8, abs=0.1)
+    assert r.note.startswith(f"its picture ends at {LONG}.000 s, before the 308."), r.note
+    # its windows are placed over the picture's own span
+    assert [round(w.aim) for w in r.windows] == [0, 30, 90, 150, 210, 270]
+
+
+def test_a_picture_that_states_its_own_length_is_read_to_it(clips) -> None:
+    # MP4: the track says its length, so the sound that runs on is nothing to it
+    r = read(clips["sound-longer.mp4"])
+    assert (r.ok, r.captions, r.error) == (True, False, None)
+    assert r.span["end"] == pytest.approx(LONG, abs=0.05) and r.note.startswith("windows:")
+
+
+@pytest.mark.parametrize(("name", "why"), [
+    ("cut-in-sound.mkv", "File ended prematurely"),
+    ("cut.mkv", "File ended prematurely"),
+    ("long-header.mkv", "no sound's DURATION tag says it runs to the end"),
+    ("subs-longer.mkv", "no sound's DURATION tag says it runs to the end"),
+    ("sound-far-longer.mkv", "and 10 s before the end its records state"),
+])  # fmt: skip
+def test_a_cut_file_or_an_end_the_plan_does_not_take_fails_the_read(clips, name, why) -> None:
+    r = read(clips[name])
+    assert (r.ok, r.captions, r.unreadable) == (False, None, True), r.note
+    assert why in r.error, r.error
 
 
 def test_a_raw_stream_fails_the_read(clips) -> None:
