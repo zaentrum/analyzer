@@ -246,7 +246,6 @@ def main() -> int:
 
     uvicorn.run(app, host="0.0.0.0", port=8080, log_config=None)
     stop.set()
-    client.close()
     worker_thread.join(timeout=15)
     pkg_thread.join(timeout=10)
     if picture_thread is not None:
@@ -258,6 +257,10 @@ def main() -> int:
     if captions_thread is not None:
         # A read in hand is stopped, and its original given back.
         captions_thread.join(timeout=15)
+    # Closed last, and only once the consumer has ended: a title still in
+    # hand writes its segments through it before its message is committed.
+    if not worker_thread.is_alive():
+        client.close()
     return 0
 
 
