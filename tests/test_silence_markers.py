@@ -6,7 +6,9 @@ the fuser alone."""
 
 from __future__ import annotations
 
+import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -116,6 +118,65 @@ def test_a_roll_on_black_after_a_quiet_last_scene_is_the_credits(
     # starts over the black: the black goes on well after the silence.
     assert _markers(monkeypatch, "movie", [quiet], [roll]) == [
         ("credits", int(roll[0] * 1000), int(roll[1] * 1000), "blackframe")]
+
+
+# A made film of ten minutes, grey with a tone: four pauses in its first
+# minute, a dark scene without a sound from 8:35 to 9:10 (the sound is back
+# before 93 %), and, where it has them, credits on black from 9:30 to the end
+# with a pause at their start. ffmpeg and both detectors run on the file.
+MADE_S = 600
+PAUSES = [(5, 8), (15, 18), (25, 28), (40, 43)]
+DARK = (515, 550)
+ROLL = (570, 600)
+
+
+def _between(windows: list[tuple[int, int]]) -> str:
+    return "+".join(f"between(t,{a},{b})" for a, b in windows)
+
+
+def _made(path: Path, black: list[tuple[int, int]], quiet: list[tuple[int, int]]) -> None:
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-y",
+         "-f", "lavfi", "-i", f"color=c=gray:size=64x36:rate=5:duration={MADE_S}",
+         "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=8000:duration={MADE_S}",
+         "-vf", f"drawbox=color=black:t=fill:enable='{_between(black)}'",
+         "-af", f"volume=0:enable='{_between(quiet)}'",
+         "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-c:a", "aac", "-b:a", "24k",
+         str(path)],
+        check=True,
+    )
+
+
+def _has_x264() -> bool:
+    if not shutil.which("ffmpeg"):
+        return False
+    got = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True,
+                         text=True, check=False)
+    return "libx264" in got.stdout
+
+
+@pytest.mark.skipif(not _has_x264(), reason="no ffmpeg with libx264 to make the film")
+@pytest.mark.parametrize(("roll", "markers"), [
+    (True, [("credits", "blackframe", 570, 600)]),
+    (False, []),
+], ids=["with credits after it", "alone"])
+def test_the_dark_silent_scene_of_a_made_film_is_not_its_credits(
+    tmp_path: Path, roll: bool, markers: list,
+) -> None:
+    film = tmp_path / "clip.mkv"
+    _made(film, [DARK, ROLL] if roll else [DARK], [*PAUSES, DARK, *([(570, 573)] if roll else [])])
+    ms = MADE_S * 1000
+    item = ClaimedItem(id="i", type="movie", title="Clip", year=None, duration_ms=ms,
+                       path=str(film))
+    black = blackframe.detect(item.path, ms)
+    quiet = silence.detect(item.path, ms)
+    # what the detectors found: the dark scene black and silent, the pauses
+    assert len(black) == (2 if roll else 1) and len(quiet) == (6 if roll else 5)
+    fused = worker._fuse(item, [("blackframe", black), ("silence", quiet)], [], ms)
+    assert [(s["kind"], s["source"]) for s in fused] == [(k, src) for k, src, _a, _b in markers]
+    for seg, (_kind, _source, start, end) in zip(fused, markers, strict=True):
+        assert seg["startMs"] == pytest.approx(start * 1000, abs=1000)
+        assert seg["endMs"] == pytest.approx(end * 1000, abs=1000)
 
 
 def _seg(kind: str, start: int, end: int, source: str, confidence: float) -> dict:

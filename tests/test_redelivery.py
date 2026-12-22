@@ -528,6 +528,34 @@ def test_retry_runs_only_the_unfinished_passes(monkeypatch, media) -> None:
     assert broker.committed == [0]
 
 
+# ----------------------------- the markers of a title analysed before
+# (README, "Titles analysed before": how a title that holds a marker of each
+# silence is mended)
+
+SILENCES = [{"kind": kind, "startMs": at, "endMs": at + 3_000, "source": "silence",
+             "confidence": 0.4, "label": "silence 3.0s"}
+            for kind, first in (("intro", 70_000), ("credits", 2_300_000))
+            for at in range(first, first + 240_000, 10_000)]
+
+
+def test_a_retried_silence_step_replaces_the_whole_set(monkeypatch, media) -> None:
+    catalog = Catalog(media, {**DONE, "silence": "pending"})
+    Detectors(monkeypatch, silence=SILENCES)
+    run(monkeypatch, catalog, [retry()])
+    [segments] = catalog.segment_writes()
+    assert [(s["kind"], s["source"]) for s in segments] == [
+        ("intro", "tidb"), ("recap", "subtitle"), ("credits", "blackframe")]
+    assert ("silence", "done") in catalog.step_writes("silence")
+
+
+def test_a_pass_that_finds_only_silences_writes_an_empty_set(monkeypatch, media) -> None:
+    # as after a series' reset: every step waits, and nothing is kept
+    catalog = Catalog(media, {step: "pending" for step in DONE})
+    Detectors(monkeypatch, tidb=[], subtitle=[], blackframe=[], silence=SILENCES)
+    run(monkeypatch, catalog, [retry()])
+    assert catalog.segment_writes() == [[]]
+
+
 def test_retry_of_a_waiting_chromaprint_runs_it(monkeypatch, media) -> None:
     catalog = Catalog(media, {**DONE, "chromaprint": "pending"}, siblings=True)
     found = Detectors(monkeypatch)

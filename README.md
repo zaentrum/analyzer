@@ -790,6 +790,9 @@ the one of the most trusted source is kept, and of that source's, the
 longest. The order of trust: `tidb`, `manual`, `chapter`, `chromaprint`,
 `subtitle`, `blackframe`. For this a black window is as long as it and
 the silences that are part of it, together ([below](#black-windows-and-quiet-credits)).
+A mark set by hand (`manual`) is the catalog's to hold: it keeps it over
+every source of a write of the analyzer's, and takes nothing else of its
+kind from that write.
 
 A silence of more than 30 s is a quiet scene only where the sound is back
 well before the end: where the silence ends before 93 % of the runtime.
@@ -831,6 +834,28 @@ So the credits marker of a quiet roll starts at its first black window (a
 pause can move that start, as above; a long silence never does), and ends
 with the silence where that runs to the title's end, else with the last
 black window.
+
+### Titles analysed before
+
+A finished title is not read again by itself, so one analysed while a
+silence could be a marker keeps those rows. Its segments in the catalog show
+it: a row of source `silence`, or more than one intro or credits row. (A
+single marker a dark scene left, of source `blackframe`, shows nothing.)
+
+Analysing the title again mends it: the pass writes the whole set, which
+replaces the title's but for the marks set by hand. It needs the original,
+so it can't be done for a title whose original was retired.
+
+| title | how |
+| --- | --- |
+| a series' episodes | `POST /api/analyze/series/{id}/reset`: their steps wait again, and the catalog sends each to the analyzer |
+| a film, or one episode | set its `silence` step `failed` (`PUT /api/analyze/items/{id}/steps/silence`, `{"status": "failed"}`), then retry it (`retryStep(itemId, "silence")`) |
+
+The retried pass of the second runs `silence` and the `done` detectors again,
+to write the whole set. Where one of those finds nothing this time (`tidb`
+not answering), the catalog's set stays as it was. `DELETE
+/api/segments/items/{id}` removes every row of a title, those set by hand
+too.
 
 ## Intro and recap bounds
 
