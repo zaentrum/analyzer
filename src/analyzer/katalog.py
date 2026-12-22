@@ -34,6 +34,18 @@ class ClaimTimedOut(Exception):
     """The catalog did not answer a claim in time: it is there, and slow."""
 
 
+class Unavailable(Exception):
+    """The catalog cannot answer: it (or the token endpoint) is not reached,
+    does not answer in time, or answers 5xx; for a step list also an answer
+    that cannot be read. Nothing is known then, or nothing was taken, so the
+    message in hand must not be committed. A 4xx is not this."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        # The error's class name or the status: never an address.
+        self.reason = reason
+
+
 @dataclass(frozen=True)
 class CaptionsJob:
     """An original the captions backfill handed out: the original
@@ -159,6 +171,22 @@ class KatalogClient:
             return resp
         return resp  # type: ignore[return-value]
 
+    def _ask(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
+        """A request the commit of the message in hand depends on. Raises
+        Unavailable when no answer comes or it is a 5xx, the token's
+        included; any other status is the caller's to read."""
+        try:
+            resp = self._request(method, path, **kwargs)
+        except httpx.TransportError as e:
+            raise Unavailable(type(e).__name__) from e
+        except httpx.HTTPStatusError as e:  # the token endpoint's answer
+            if e.response.status_code >= 500:
+                raise Unavailable(f"http {e.response.status_code}") from e
+            raise
+        if resp.status_code >= 500:
+            raise Unavailable(f"http {resp.status_code}")
+        return resp
+
     # -------------------------------------------------------- item detail
     @staticmethod
     def _item_from_json(it: dict[str, Any]) -> ClaimedItem:
@@ -184,7 +212,7 @@ class KatalogClient:
 
     # ---------------------------------------------------------- uploads
     def upload_segments(self, item_id: str, segments: list[dict[str, Any]]) -> None:
-        resp = self._request(
+        resp = self._ask(
             "PUT",
             f"/api/segments/items/{item_id}",
             json={"segments": segments},
@@ -219,11 +247,13 @@ class KatalogClient:
             resp.raise_for_status()
 
     def get_steps(self, item_id: str) -> dict[str, str]:
-        """Return the current status of every analyzer step on `item_id`.
-        Used by the per_file worker to skip pipelines whose step is
-        already done or marked not_applicable by the tidb_first pass."""
+        """Return the current status of every step on `item_id`. Used by
+        the worker to skip pipelines whose step is already done or marked
+        not_applicable. A list that cannot be had is unknown, not empty:
+        Unavailable, or finished work would be analyzed again. A 4xx returns
+        {}, so the pass falls through to doing the work."""
         try:
-            resp = self._request(
+            resp = self._ask(
                 "GET",
                 f"/api/analyze/items/{item_id}/steps",
             )
@@ -238,9 +268,13 @@ class KatalogClient:
             body = resp.json()
             steps = body.get("steps") or {}
             return {str(k): str(v) for k, v in steps.items()}
-        except Exception as e:
+        except Unavailable:
+            raise
+        except httpx.HTTPStatusError as e:  # the token endpoint's 4xx
             log.warning("steps.get_exception", item_id=item_id, error=str(e)[:200])
             return {}
+        except Exception as e:
+            raise Unavailable(type(e).__name__) from e
 
     def mark_steps_not_applicable(
         self, item_id: str, steps: list[str], reason: str | None = None
@@ -610,7 +644,7 @@ class KatalogClient:
         the TIDB / chromaprint pipelines have the season/episode coords +
         TMDB ids they need. Used by both the Kafka event consumer (to
         resolve the item behind an `itemId`) and the packager flow."""
-        resp = self._request("GET", f"/api/analyze/items/{item_id}")
+        resp = self._ask("GET", f"/api/analyze/items/{item_id}")
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
@@ -622,7 +656,7 @@ class KatalogClient:
         pipeline to find a recurring intro / credit-roll across the
         episodes that share a theme tune. Empty list when the item has
         no siblings (movie, only-episode show, etc.)."""
-        resp = self._request(
+        resp = self._ask(
             "GET",
             f"/api/analyze/items/{item_id}/siblings?limit={limit}",
         )
@@ -672,7 +706,7 @@ class KatalogClient:
             log.warning("step.upsert_exception", item_id=item_id, step=step, error=str(e)[:200])
 
     def fail(self, item_id: str, reason: str) -> None:
-        resp = self._request(
+        resp = self._ask(
             "POST",
             f"/api/analyze/items/{item_id}/fail",
             json={"reason": reason},

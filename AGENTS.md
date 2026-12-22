@@ -63,7 +63,9 @@ pytest -q
   of the catalog's can take; `CAPTIONS_REPORTS_WRITE=1` writes it again.
 - The rest needs nothing installed. The catalog is a fake behind an httpx mock transport and
   the broker a fake (`tests/test_redelivery.py`, `tests/test_pictures.py`,
-  `tests/test_chapter_backfill.py`).
+  `tests/test_chapter_backfill.py`, `tests/test_delivery.py` with a broker that refuses and
+  a catalog that is away; `tests/test_shutdown.py` runs `main` with its server and its
+  consumer replaced).
 - The image's ffprobe is Ubuntu 22.04's 4.4, whose header reads differ from newer ones'; run
   the chapter tests with it too.
 

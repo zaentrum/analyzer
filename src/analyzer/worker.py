@@ -10,11 +10,13 @@ one worker; per-item ordering is preserved by keying every event on the
 item id.
 
 Idempotency: offsets are committed only AFTER the item is fully processed
-AND the next event is produced, so a crash mid-work reprocesses. Rework is
-safe because the katalog (item_id, step) unique index + the per-pipeline
-step-status short-circuit make a second pass a no-op, and a pass that
-skips passes keeps the segments they found. A retry the catalog sends
-runs only the passes that aren't finished."""
+AND the broker has taken the next event, so a crash mid-work reprocesses.
+While the broker refuses, or the catalog can't be reached, the message
+stays uncommitted and comes again; what is done already isn't done again.
+Rework is safe because the katalog (item_id, step) unique index + the
+per-pipeline step-status short-circuit make a second pass a no-op, and a
+pass that skips passes keeps the segments they found. A retry the catalog
+sends runs only the passes that aren't finished."""
 
 from __future__ import annotations
 
@@ -30,7 +32,7 @@ import structlog
 from confluent_kafka import Consumer, Producer
 
 from . import kafka
-from .katalog import ClaimedItem, KatalogClient
+from .katalog import ClaimedItem, KatalogClient, Unavailable
 from .pipelines import blackframe, chapters, chromaprint, fuser, keyframe, silence, subtitles, tidb
 
 # Segment kinds that don't make sense for a given media type. Movies are
@@ -52,6 +54,16 @@ log = structlog.get_logger(__name__)
 # beats. STEP_HEARTBEAT_SECONDS overrides it (keep it well under the
 # catalog's KATALOG_STEP_TIMEOUTS).
 HEARTBEAT_SECONDS = 600.0
+
+# How long a message waits before it is read again when the catalog cannot
+# answer (katalog.Unavailable). A stop ends the wait.
+CATALOG_PAUSE_SECONDS = 30.0
+
+# What is left to do for a consumed message before its offset is committed:
+# called with the producer, it does that and returns what follows the commit.
+# One that raises Unavailable or kafka.Undelivered is called again when the
+# message comes again, and does not repeat what it has done.
+Owed = Callable[[Producer], Callable[[], None]]
 
 
 def _heartbeat_seconds() -> float:
@@ -194,6 +206,8 @@ def analyze_one(
         siblings = []
         try:
             siblings = client.siblings(item.id, limit=5)
+        except Unavailable:
+            raise  # unknown, not none: no pass until the catalog answers
         except Exception as e:
             siblings_error = str(e)[:200]
             log.warning("chromaprint.siblings_failed", item_id=item.id, error=siblings_error)
@@ -448,14 +462,15 @@ def _already_analyzed(steps: dict[str, str]) -> bool:
     return all(steps.get(name) in TERMINAL_STATUSES for name in names)
 
 
-def _process_item(item: ClaimedItem, client: KatalogClient, *, retry: bool = False) -> None:
-    """Run the per-item analysis and write segments + chapters. Raises on
-    an unrecoverable per-item error so the caller can mark it failed. A
-    retry runs only the passes that aren't finished."""
+def _process_item(
+    item: ClaimedItem, client: KatalogClient, *, retry: bool = False,
+) -> list[dict] | None:
+    """Run the per-item analysis and return the segments to write (None:
+    the catalog's stay). Raises on an unrecoverable per-item error so the
+    caller can mark it failed. A retry runs only the passes that aren't
+    finished."""
     result = analyze_one(item, client=client,
                          short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
-    if result.segments is not None:
-        client.upload_segments(item.id, result.segments)
     # (the chapters were written by their step, before it said so; a pass
     # that did not run the step, or could not read the header, leaves the
     # catalog's as they are)
@@ -466,6 +481,7 @@ def _process_item(item: ClaimedItem, client: KatalogClient, *, retry: bool = Fal
         segments=len(result.segments) if result.segments is not None else "kept",
         chapters=len(result.chapters) if result.chapters is not None else "kept",
     )
+    return result.segments
 
 
 def run_event_consumer(
@@ -493,16 +509,23 @@ def run_event_consumer(
       3. Idempotency guard: if every analyzer step is already terminal,
          skip the work but STILL produce the analyzed event, then commit.
          A retry (the catalog sent the event again for failed or silent
-         steps) whose steps have all finished since is only committed,
-         with one log line; otherwise it runs the unfinished passes.
+         steps) whose steps have all finished since does the same while the
+         next step has not started, and is only committed, with one log
+         line, once it has; otherwise it runs the unfinished passes.
       4. Run analyze_one (all katalog step/segment/chapter writes are
          preserved — they are the state the Activity monitor reads).
-      5. Success: produce the analyzed event + flush, THEN commit the
-         offset. Failure: mark the item failed, then commit (avoid a
-         poison-loop). The offset is only committed once we're done, so a
-         crash mid-work reprocesses.
+      5. Success: write the segments, produce the analyzed event, and
+         commit once the broker has taken it. Failure: mark the item
+         failed, then commit (avoid a poison-loop). The offset is only
+         committed once we're done, so a crash mid-work reprocesses.
       6. The title goes to the picture worker (not on a retry), which
          never holds the next message up.
+
+    A broker that does not take the event (kafka.Undelivered, after a
+    round of tries) and a catalog that cannot answer (Unavailable) leave
+    the message uncommitted: it is rewound and comes again. What was done
+    for it is kept (`owed`), so only what is left is done then: the
+    analysis never runs again for that.
     """
     consumer: Consumer | None = None
     producer: Producer | None = None
@@ -518,6 +541,10 @@ def run_event_consumer(
             produce_topic=produce_topic,
         )
 
+        # What is left of the messages not committed yet, by the message
+        # itself: partition, offset and value. The value, because a broker
+        # that lost its log gives the offset to another message.
+        owed: dict[tuple[int, int, bytes], Owed] = {}
         while not stop.is_set():
             msg = consumer.poll(1.0)
             if msg is None:
@@ -530,9 +557,25 @@ def run_event_consumer(
                 stop.wait(error_sleep)
                 continue
 
-            _handle_message(
-                consumer, producer, client, msg, produce_topic, produce_step, pictures
-            )
+            try:
+                _handle_message(consumer, producer, client, msg, produce_topic,
+                                produce_step, stop, owed, pictures)
+            except kafka.Undelivered as e:
+                # Not a failure of the item: its steps stand as reported.
+                log.error("consumer.handover_undelivered",
+                          item_id=kafka.parse_item_id(msg.value()), step=produce_step,
+                          reason=e.reason, tries=e.tries)
+                if not stop.is_set():
+                    # A new producer for the next round: one that met a fatal
+                    # error (a broker that lost what it knew of it) sends
+                    # nothing ever again.
+                    producer = kafka.build_producer(brokers, security_protocol)
+                kafka.rewind(consumer, msg)
+            except Unavailable as e:
+                log.error("consumer.catalog_unavailable",
+                          item_id=kafka.parse_item_id(msg.value()), reason=e.reason)
+                kafka.rewind(consumer, msg)
+                stop.wait(CATALOG_PAUSE_SECONDS)
     except Exception as e:
         # A failure here is fatal to the consumer thread; main's /readyz
         # goes red once the thread dies so k8s restarts the pod.
@@ -541,7 +584,9 @@ def run_event_consumer(
     finally:
         if producer is not None:
             try:
-                producer.flush(10)
+                # short: with a stop's SEND_STOP_SECONDS before it, inside
+                # the 15 s main waits for this thread
+                producer.flush(5)
             except Exception:
                 log.warning("consumer.producer_flush_failed")
         if consumer is not None:
@@ -556,52 +601,90 @@ def _handle_message(
     msg: Any,
     produce_topic: str,
     produce_step: str,
+    stop: threading.Event,
+    owed: dict[tuple[int, int, bytes], Owed],
     pictures: Callable[[ClaimedItem], Any] | None = None,
 ) -> None:
     """Process one consumed message end-to-end, committing its offset
     exactly once when done (success, skip, or handled failure). Errors
-    are contained so one bad item can't kill the loop."""
+    are contained so one bad item can't kill the loop. Raises Unavailable
+    or kafka.Undelivered, nothing committed, with what is left of the
+    message in `owed`."""
     item_id = kafka.parse_item_id(msg.value())
     if item_id is None:
         log.warning("consumer.malformed", value=str(msg.value())[:200])
         consumer.commit(message=msg)
         return
-    retry = kafka.is_retry(kafka.parse_envelope(msg.value()))
 
+    place = (msg.partition(), msg.offset(), msg.value())
+    rest = owed.get(place)
+    if rest is None:
+        rest = owed[place] = _work(
+            client, msg.value(), item_id, produce_topic, produce_step, stop, pictures)
+    try:
+        then = rest(producer)
+    except (Unavailable, kafka.Undelivered):
+        raise
+    except Exception as e:
+        log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
+        rest = owed[place] = _failed(client, item_id, str(e))
+        then = rest(producer)
+    del owed[place]
+    consumer.commit(message=msg)
+    then()
+
+
+def _work(
+    client: KatalogClient,
+    value: bytes,
+    item_id: str,
+    produce_topic: str,
+    produce_step: str,
+    stop: threading.Event,
+    pictures: Callable[[ClaimedItem], Any] | None,
+) -> Owed:
+    """Do a message's work, the analysis, and return what is left of it
+    before the commit. Raises Unavailable while the catalog can't say what
+    there is to do: nothing has been decoded or written then."""
+    retry = kafka.is_retry(kafka.parse_envelope(value))
     t0 = time.monotonic()
     try:
         item = client.get_item(item_id)
         if item is None:
             log.warning("consumer.item_missing", item_id=item_id)
-            consumer.commit(message=msg)
-            return
+            return _nothing_left
 
         steps = client.get_steps(item.id)
-        if retry and not _unfinished(steps):
+        finished = retry and not _unfinished(steps)
+        if finished and steps.get(produce_step) not in (None, "pending"):
             # The catalog retried passes that have finished since (a run
-            # the reaper took for dead reported its end after all). That
-            # run passed the chain on: one log line, nothing else.
+            # the reaper took for dead reported its end after all), and the
+            # next step has the title: one log line, nothing else. While it
+            # has not started, the event goes again below: the finished run
+            # may not have got it to the broker before a restart.
             log.info("consumer.retry_already_finished", item_id=item.id)
-            consumer.commit(message=msg)
-            return
+            return _nothing_left
         # Idempotency guard: skip the expensive rework if the item was
         # already fully analyzed, but still emit the next event so the
         # pipeline advances. A retry has unfinished passes: it runs them.
-        if not retry and _already_analyzed(steps):
+        segments = None
+        if finished or (not retry and _already_analyzed(steps)):
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
             try:
-                _process_item(item, client, retry=retry)
+                segments = _process_item(item, client, retry=retry)
             except FileNotFoundError as e:
-                client.fail(item.id, f"file missing: {e}")
-                consumer.commit(message=msg)
-                return
+                return _failed(client, item.id, f"file missing: {e}")
+    except Unavailable:
+        raise
+    except Exception as e:
+        # Unrecoverable per-item error: mark failed and commit so we don't
+        # spin on a poison item. The katalog step rows already carry the
+        # per-pipeline failures analyze_one recorded.
+        log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
+        return _failed(client, item_id, str(e))
 
-        # Produce the next-stage event, flush, THEN commit. If we crash
-        # between produce and commit the item reprocesses harmlessly.
-        _emit_and_commit(
-            consumer, producer, msg, item, produce_topic, produce_step
-        )
+    def then() -> None:
         log.info(
             "consumer.item_complete",
             item_id=item.id,
@@ -615,29 +698,23 @@ def _handle_message(
                 pictures(item)
             except Exception as e:  # never fails the item
                 log.warning("picture.handover_failed", item_id=item.id, error=str(e)[:300])
-    except Exception as e:
-        # Unrecoverable per-item error: mark failed and commit so we don't
-        # spin on a poison item. The katalog step rows already carry the
-        # per-pipeline failures analyze_one recorded.
-        log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
-        try:
-            client.fail(item_id, str(e)[:500])
-        except Exception:
-            log.exception("consumer.fail_report_failed", item_id=item_id)
-        consumer.commit(message=msg)
+
+    return _hand_over(client, item, segments, produce_topic, produce_step, stop, then)
 
 
-def _emit_and_commit(
-    consumer: Consumer,
-    producer: Producer,
-    msg: Any,
+def _hand_over(
+    client: KatalogClient,
     item: ClaimedItem,
+    segments: list[dict] | None,
     produce_topic: str,
     produce_step: str,
-) -> None:
-    """Produce the analyzed event (keyed by itemId), flush the producer,
-    then commit the consumed offset. Ordering matters: the next stage
-    must see the event before we forget we processed this item."""
+    stop: threading.Event,
+    then: Callable[[], None],
+) -> Owed:
+    """What a pass leaves to do: write its segments, then send the analyzed
+    event (keyed by itemId) until the broker has taken it. The offset is
+    committed only after that, so the next stage has the event before we
+    forget we processed this item."""
     event = kafka.build_event(
         item.id,
         step=produce_step,
@@ -645,6 +722,38 @@ def _emit_and_commit(
         type_=item.type,
         source="analyzer",
     )
-    kafka.produce_event(producer, produce_topic, event)
-    producer.flush()
-    consumer.commit(message=msg)
+
+    def hand_over(producer: Producer) -> Callable[[], None]:
+        nonlocal segments
+        if segments is not None:
+            client.upload_segments(item.id, segments)
+            segments = None  # taken: not written again
+        kafka.produce_event(producer, produce_topic, event, stop)
+        return then
+
+    return hand_over
+
+
+def _failed(client: KatalogClient, item_id: str, reason: str) -> Owed:
+    """What a failed item leaves to do: tell the catalog, which raises
+    Unavailable while it can't be told."""
+
+    def report(_producer: Producer) -> Callable[[], None]:
+        try:
+            client.fail(item_id, reason[:500])
+        except Unavailable:
+            raise
+        except Exception:
+            log.exception("consumer.fail_report_failed", item_id=item_id)
+        return _nothing
+
+    return report
+
+
+def _nothing() -> None:
+    pass
+
+
+def _nothing_left(_producer: Producer) -> Callable[[], None]:
+    """Nothing to do before the commit, nor after it."""
+    return _nothing

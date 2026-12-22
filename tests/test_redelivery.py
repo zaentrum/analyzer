@@ -53,6 +53,12 @@ class Message:
     def error(self) -> None:
         return None
 
+    def partition(self) -> int:
+        return 0
+
+    def offset(self) -> int:
+        return self._offset
+
 
 class Broker:
     """One partition for the consumer and the topic the producer writes.
@@ -63,6 +69,7 @@ class Broker:
         self.stop = stop
         self.committed: list[int] = []
         self.produced: list[tuple[str, dict]] = []
+        self.reports: list = []  # the delivery reports flush() gives
 
     def subscribe(self, _topics: list[str]) -> None:
         pass
@@ -79,10 +86,14 @@ class Broker:
     def close(self) -> None:
         pass
 
-    def produce(self, topic: str, key: bytes, value: bytes) -> None:
+    def produce(self, topic: str, key: bytes, value: bytes, on_delivery=None) -> None:
         self.produced.append((topic, json.loads(value)))
+        if on_delivery is not None:
+            self.reports.append(on_delivery)
 
     def flush(self, *_args: object) -> int:
+        while self.reports:
+            self.reports.pop()(None, None)
         return 0
 
 
@@ -137,7 +148,7 @@ class Catalog:
             return httpx.Response(200, json={"itemId": ITEM, "chapters": self.stored})
         if request.method == "GET" and path == f"/api/analyze/items/{ITEM}/siblings":
             if self.siblings == "error":
-                return httpx.Response(503, text="catalog busy")
+                return httpx.Response(400, text="no series")
             items = [self.detail(SIBLING)] if self.siblings else []
             return httpx.Response(200, json={"itemId": ITEM, "items": items})
         body = json.loads(request.content or b"null")
@@ -315,8 +326,9 @@ def test_a_chromaprint_waiting_for_its_run_runs(monkeypatch, media) -> None:
 def test_a_chromaprint_this_pass_cant_run_gets_its_answer(
     monkeypatch, media, siblings, answer: str,
 ) -> None:
-    # The episode has no siblings any more, or the catalog can't list them:
-    # the waiting step is answered instead of left pending for the reaper.
+    # The episode has no siblings any more, or the catalog refuses to list
+    # them: the waiting step is answered instead of left pending for the
+    # reaper. (A catalog that can't be reached is waited for: test_delivery.)
     catalog = Catalog(media, {**DONE, "silence": "done", "chromaprint": "pending"},
                       siblings=siblings)
     found = Detectors(monkeypatch)
@@ -334,9 +346,10 @@ def test_a_chromaprint_this_pass_cant_run_gets_its_answer(
 ])
 def test_retry_of_finished_passes_is_only_acked(monkeypatch, media, steps) -> None:
     # The reaper took a long run for dead and the catalog sent the trigger
-    # again; the run reported its end before the retry was consumed. The
-    # retry runs nothing, writes nothing, sends nothing: one log line.
-    catalog = Catalog(media, steps, siblings=True)
+    # again; the run reported its end before the retry was consumed, and the
+    # transcoder has the title. The retry runs nothing, writes nothing, sends
+    # nothing: one log line.
+    catalog = Catalog(media, {**steps, "transcode": "in_progress"}, siblings=True)
     found = Detectors(monkeypatch)
     with capture_logs() as logs:
         broker = run(monkeypatch, catalog, [retry()])

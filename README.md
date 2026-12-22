@@ -823,12 +823,12 @@ ends, or gives no segment.
 
 Each detector is a step: `tidb`, `chapter`, `subtitle`, `blackframe`,
 `silence`, and `chromaprint` for a series episode with siblings. The
-offset is committed only after the item is processed and `analyzed` is
-sent, so a crash reprocesses the event. The work runs on the Kafka poll
-thread, and the consumer's `max.poll.interval.ms` is 24 h (librdkafka's
-maximum), so the broker never hands an item in progress to another
-replica; a rebalance (a replica joining or leaving) waits until every
-busy replica has finished its item.
+offset is committed only after the item is processed and the broker has
+taken `analyzed` (see [Hand-over](#hand-over)), so a crash reprocesses
+the event. The work runs on the Kafka poll thread, and the consumer's
+`max.poll.interval.ms` is 24 h (librdkafka's maximum), so the broker never
+hands an item in progress to another replica; a rebalance (a replica
+joining or leaving) waits until every busy replica has finished its item.
 
 - An event for an item whose steps are all terminal (`done`, `skipped`,
   `not_applicable`, `failed`; `chromaprint` only for an item that has the
@@ -838,8 +838,10 @@ busy replica has finished its item.
   marked `"status": "retry"`. A retry runs only the steps that aren't
   finished (`done`, `skipped`, `not_applicable`), then passes the chain
   on. One whose steps have all finished since — a long run the catalog's
-  reaper took for dead that reported done after all — is acked with one
-  log line (`consumer.retry_already_finished`) and nothing else.
+  reaper took for dead that reported done after all — passes the chain on
+  only while the `transcode` step has not started (none, or `pending`),
+  and otherwise is acked with one log line
+  (`consumer.retry_already_finished`) and nothing else.
 - The catalog replaces an item's whole segment set. A pass that skipped
   `done` steps leaves it alone when its own steps found nothing, and
   otherwise runs the `done` steps' detectors again, their steps
@@ -858,13 +860,37 @@ busy replica has finished its item.
   as they are: it is no reason to run the `done` detectors again, each a
   decode of the whole file.
 - A `chromaprint` step waiting for a run that the pass can't make (no
-  sibling episodes now, or the catalog can't list them) is answered
+  sibling episodes now, or the catalog refuses to list them) is answered
   `skipped` or `failed` rather than left waiting.
 - While a step runs, the analyzer reports it `in_progress` again every
   10 minutes (`STEP_HEARTBEAT_SECONDS`, `600`), so the catalog's reaper —
   which takes a step silent for longer than its timeout, 2 h for the
   analyzer's, for a dead run and retries it — never reclaims a live one.
   A step shorter than that reports only its start and its end.
+
+## Hand-over
+
+A message is committed once its work is in: the segments written and
+`analyzed` taken by the broker, or the failure reported to the catalog.
+
+- The delivery report of each send is read (`message.timeout.ms` 30 s). A
+  failed send is made again after 1, 2, 4, 8, 16 and then every 30 s, for
+  5 minutes. After that the message is left uncommitted and read again,
+  with one log line (`consumer.handover_undelivered`, with the reason and
+  the tries), round after round until the broker takes the event.
+- A catalog that can't answer (not reached, too slow, 5xx; also a step
+  list that can't be read) is no "nothing to do": one log line
+  (`consumer.catalog_unavailable`), the message left uncommitted, 30 s,
+  and it is read again. So for the item, its steps, its siblings, the
+  segment write and the failure report. A 4xx is no outage: it is handled
+  as before.
+- The analysis is not run again for either: the worker keeps what is left
+  to do, by the message's partition, offset and value, and does only that.
+  A worker that restarted finds the steps terminal and sends the event.
+- A stop ends the waiting. The send in flight has 3 s for its report.
+
+Step and chapter writes made during the analysis are not repeated: a step
+the catalog missed stays `in_progress` there until its reaper retries it.
 
 ## Layout
 
