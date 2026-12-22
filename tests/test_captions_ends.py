@@ -135,6 +135,9 @@ def test_a_picture_that_ends_before_the_sound_is_read_to_its_own_end(
     ([picture(), sound(610.0)], 610.0, 610.0),
     # its tag within a frame step and 0.5 s of its last packet
     ([picture(PICTURE + 0.5), sound()], RECORD, RECORD),
+    # tags are read without case
+    ([picture(None, tags={"duration": tag(PICTURE)}),
+      sound(None) | {"tags": {"Duration-eng": tag(RECORD)}}], RECORD, RECORD),
 ])  # fmt: skip
 def test_the_edges_that_are_read(fake_ffprobe, original, streams, packets, record) -> None:
     ff = fake_ffprobe(video=video(streams=streams, says=record, runs_on={"audio": packets}))
@@ -190,6 +193,13 @@ def test_a_picture_that_states_the_length_as_its_own_is_not(fake_ffprobe, origin
     )[:500]
 
 
+def test_a_picture_that_states_a_duration_of_0_is_not(fake_ffprobe, original) -> None:
+    # the records take the file's length for it; a duration of 0 is still stated
+    streams = [picture(duration="0.000000"), sound()]
+    refused(read(fake_ffprobe(video=video(streams=streams)), original),
+            "its picture states a duration of its own")
+
+
 def test_only_a_matroska_file_is_read_so(fake_ffprobe, original) -> None:
     r = read(fake_ffprobe(video=video(format_name="mov,mp4,m4a,3gp,3g2,mj2")), original)
     refused(r, "only a Matroska file can show it")
@@ -200,6 +210,9 @@ def test_only_a_matroska_file_is_read_so(fake_ffprobe, original) -> None:
     {"DURATION": "600.0"},
     {"DURATION": "00:10:00.000000000", "DURATION-eng": "ten minutes"},
     {"DURATION": 600},
+    # 60 and 61 are no seconds of a minute
+    {"DURATION": "00:09:60.000000000"},
+    {"DURATION": "00:09:61.000000000"},
 ])  # fmt: skip
 def test_a_picture_with_no_tag_that_tells_its_end_is_not(fake_ffprobe, original, tags) -> None:
     streams = [picture(None, tags=tags), sound()]
@@ -228,6 +241,8 @@ def outside(told: float) -> str:
     ({"DURATION": tag(PICTURE)}, 610.5, PICTURE),
     # of two tags the longer counts
     ({"DURATION": tag(PICTURE), "DURATION-eng": tag(RECORD)}, RECORD, RECORD),
+    # in small letters too
+    ({"DURATION": tag(PICTURE), "duration-eng": tag(RECORD)}, RECORD, RECORD),
 ])  # fmt: skip
 def test_a_tag_outside_the_plan_s_tail_is_not(fake_ffprobe, original, tags, record, told) -> None:
     streams = [picture(None, tags=tags), sound(record)]
@@ -282,6 +297,24 @@ def test_a_file_that_states_no_size_is_not(fake_ffprobe, tmp_path, made, why) ->
     refused(read(fake_ffprobe(video=video()), path), why)
 
 
+@pytest.mark.parametrize("before", [b"", VOID + number(0, 2)], ids=["segment", "padding"])
+def test_a_file_that_does_not_start_with_the_ebml_head_is_not(
+    fake_ffprobe, tmp_path, before
+) -> None:
+    path = tmp_path / "headless.mkv"
+    with path.open("wb") as f:
+        f.write(before + SEGMENT + number(SIZE - len(before) - 12))
+        f.truncate(SIZE)
+    refused(read(fake_ffprobe(video=video()), path),
+            "it holds no segment where a Matroska file has one")  # fmt: skip
+
+
+def test_bytes_behind_the_segment_do_not_fail_the_read(fake_ffprobe, tmp_path) -> None:
+    longer = matroska_file(tmp_path / "longer.mkv", says=SIZE - 1000)
+    r = read(fake_ffprobe(video=video()), longer)
+    assert (r.ok, r.captions, r.error) == (True, False, None)
+
+
 @pytest.mark.parametrize(("runs_on", "why"), [
     ({}, "none is listed there"),
     ({"subtitle": RECORD}, "none is listed there"),
@@ -303,6 +336,11 @@ def lines(*packets: tuple[str, int, float]) -> str:
     (lines(("audio", 1, 605.2)), "a listing of every stream ends its picture nowhere"),
     (lines(("video", 0, 600.0), ("audio", 1, 605.2)),
      "a listing of every stream ends its picture at 601.000 s"),
+    # within the tolerance is not the same packet
+    (lines(("video", 0, 598.6), ("audio", 1, 605.2)),
+     "a listing of every stream ends its picture at 599.600 s"),
+    (lines(("video", 0, 599.4), ("audio", 1, 605.2)),
+     "a listing of every stream ends its picture at 600.400 s"),
     # a video stream that is not the film (a cover) is no picture and no sound
     (lines(("video", 0, 599.0), ("video", 2, 605.2)),
      "its sound doesn't run to the end its records state: none is listed there"),
@@ -312,6 +350,14 @@ def test_the_listing_of_every_stream_ends_the_picture_where_the_first_did(
 ) -> None:
     ff = fake_ffprobe(video=video()).answers(listed, call=4)
     refused(read(ff, original), why)
+
+
+def test_a_packet_with_no_presentation_time_is_timed_by_its_decoding_time(
+    fake_ffprobe, original
+) -> None:
+    listed = "video,0,N/A,599.000000,1.000000\naudio,1,N/A,605.200000,1.000000\n"
+    r = read(fake_ffprobe(video=video()).answers(listed, call=4), original)
+    assert (r.ok, r.captions, r.error) == (True, False, None)
 
 
 @pytest.mark.parametrize(("said", "transient"), [
