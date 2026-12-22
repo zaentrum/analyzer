@@ -92,10 +92,11 @@ def entries(run: list[str]) -> str:
     return run[run.index("-show_entries") + 1]
 
 
-def refused(r: captions.CaptionsRead, why: str, record: float = RECORD) -> None:
+def refused(r: captions.CaptionsRead, why: str, record: float = RECORD,
+            last: float = PICTURE) -> None:  # fmt: skip
     assert (r.ok, r.captions, r.unreadable, r.windows, r.transient) == (
         False, None, True, [], False)
-    assert r.error == (f"{apart(record)}; not proven the picture's own end: {why}")[:500]
+    assert r.error == (f"{apart(record, last)}; not proven the picture's own end: {why}")[:500]
 
 
 # ------------------------------------------------------------- proven, read
@@ -204,6 +205,15 @@ def test_a_picture_with_no_tag_that_tells_its_end_is_not(fake_ffprobe, original,
     streams = [picture(None, tags=tags), sound()]
     refused(read(fake_ffprobe(video=video(streams=streams)), original),
             "its picture has no DURATION tag that tells where it ends")
+
+
+def test_a_tag_of_0_tells_no_end(fake_ffprobe, original) -> None:
+    # 10 frames of picture, its tag 0, and 5 s of sound: the last packet lies
+    # within the tolerance of the tag
+    ff = fake_ffprobe(video=video(length=0.4, says=5.0, streams=[picture(0.0), sound(5.0)],
+                                  runs_on={"audio": 5.0}))  # fmt: skip
+    refused(read(ff, original, 5.0), "its picture has no DURATION tag that tells where it ends",
+            5.0, 0.4)  # fmt: skip
 
 
 def outside(told: float) -> str:

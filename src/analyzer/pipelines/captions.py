@@ -1276,9 +1276,9 @@ def _ends_first(
     runs on to sound_to. All of it must hold:
 
     as the plan's soundTail has it: the file is Matroska, its picture states no
-    duration, its tag (_tag_end) lies more than the end tolerance and at most
-    SOUND_TAIL_MAX_S before end, and a sound's own tag says it runs to end,
-    within the tolerance;
+    duration, its tag (_tag_end) is above 0 and lies more than the end
+    tolerance and at most SOUND_TAIL_MAX_S before end, and a sound's own tag
+    says it runs to end, within the tolerance;
 
     and as this read proves it: the last video packet read ends within the
     tolerance of the picture's tag, the file holds every byte its segment says
@@ -1295,7 +1295,7 @@ def _ends_first(
     if _seconds(film.get("duration")) is not None:
         return no("its picture states a duration of its own")
     told = _tag_end(film)
-    if told is None:
+    if told is None or told <= 0:
         return no("its picture has no DURATION tag that tells where it ends")
     if not slack < end - told <= SOUND_TAIL_MAX_S:
         return no(
