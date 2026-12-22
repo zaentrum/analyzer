@@ -766,9 +766,7 @@ preview). Candidates of a kind that overlap are merged; of what is left,
 the one of the most trusted source is kept, and of that source's, the
 longest. The order of trust: `tidb`, `manual`, `chapter`, `chromaprint`,
 `subtitle`, `blackframe`. For this a black window is as long as it and
-the silences over it, together: those of up to 30 s, and longer ones that
-end at 93 % of the runtime or later (below). Its boundaries are those of
-the table below.
+the silences that are part of it, together ([below](#black-windows-and-quiet-credits)).
 
 A silence of more than 30 s is a quiet scene only where the sound is back
 well before the end: where the silence ends before 93 % of the runtime.
@@ -776,7 +774,7 @@ One that ends later may be that of quiet credits, with their music, a
 jingle or a last scene after it (the 7 % left are ten minutes of a film of
 2:20 and a minute and a half of an episode of 22 minutes). Without a
 runtime no black window is taken for a dark scene, and no silence of more
-than 30 s counts for a black window's length.
+than 30 s is part of a black window.
 
 A silence is no candidate, however long. What it does:
 
@@ -790,9 +788,26 @@ A silence is no candidate, however long. What it does:
 | at a boundary of `tidb`, `manual` or `subtitle` | nothing |
 | over 30 s, ending before 93 % of the runtime, over a black window that starts no more than 10 s before it and ends no more than 10 s after it | a dark scene: the black window is no candidate |
 | over 30 s, over a black window that starts or ends more than 10 s outside it | nothing: the black window stays a candidate |
-| over 30 s, ending at 93 % of the runtime or later | the black window stays a candidate, and the silence counts for its length |
+| over 30 s, ending at 93 % of the runtime or later | the black window stays a candidate, and the silence is part of it |
 | over 30 s, the runtime unknown | nothing: the black window stays a candidate |
 | the first to end an intro's or a recap's length after a chapter too long to be one | that chapter's end ([below](#intro-and-recap-bounds)) |
+
+### Black windows and quiet credits
+
+A silence is part of a black window of the credits that it overlaps when it
+is a pause (30 s at most), or when it ends at 93 % of the runtime or later
+(the runtime known): that of quiet credits. Then:
+
+- black windows that such silences connect are one candidate, from the first
+  one's start to the last one's end: a quiet roll is black, fades and
+  pictures in turn;
+- where such a silence reaches to within 10 s of the title's end, the
+  candidate ends where the silence does.
+
+So the credits marker of a quiet roll starts at its first black window (a
+pause can move that start, as above; a long silence never does), and ends
+with the silence where that runs to the title's end, else with the last
+black window.
 
 ## Intro and recap bounds
 

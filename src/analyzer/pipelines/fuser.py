@@ -12,7 +12,8 @@ Responsibility:
   Give a title at most one segment of a kind: the one of the source that
   is trusted most (SOURCE_PRIORITY), the longest of that source's, a black
   window counted with its pauses and the silence of quiet credits
-  (_ranked_length).
+  (_ranked_length). Black windows such a silence connects are one candidate,
+  which ends with the silence where that reaches the title's end (_joined).
 
   Take a silence for what it is, a pause: alone it is no segment, however
   long. One at a boundary another pipeline found supports it, and moves it
@@ -138,6 +139,7 @@ def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dic
         merged.append(dict(seg))
 
     merged = [_with_pauses(s, silences, duration_ms) for s in merged]
+    merged = _joined(merged, silences, duration_ms)
 
     # Collapse intro / credits / recap / preview to a single canonical
     # segment per kind. Multiple non-overlapping blackframe windows in the
@@ -231,20 +233,53 @@ def _pauses(seg: dict, silences: list[dict]) -> list[dict]:
             if p["endMs"] - p["startMs"] <= QUIET_SCENE_MS and _overlap(seg, p)]
 
 
+def _counted(seg: dict, silences: list[dict], duration_ms: int | None) -> list[dict]:
+    """The silences over the black window `seg` that are part of what it
+    marks: its pauses, and those that don't end before SOUND_BACK_SHARE of a
+    known runtime (quiet credits). A quiet scene's is not."""
+    counted = _pauses(seg, silences)
+    if duration_ms is not None:
+        back_by = _back_by(duration_ms)
+        counted += [s for s in silences if s["endMs"] >= back_by and _overlap(seg, s)]
+    return counted
+
+
+def _joined(segs: list[dict], silences: list[dict], duration_ms: int | None) -> list[dict]:
+    """`segs`, by kind and start, with the black windows of the credits that a
+    counted silence connects made one candidate, from the first one's start
+    to the last one's end: a quiet roll is black, fades and pictures in turn,
+    and no single window of it is the credits. A counted silence that reaches
+    the title's end (to within NEAR_START_MS) takes the candidate's end with
+    it: the credits run that far, not only as long as the fade."""
+    out: list[dict] = []
+    roll, reach = None, 0  # the candidate being joined, and how far it and its silences go
+    for seg in segs:
+        if seg["source"] != "blackframe" or seg["kind"] != "credits":
+            out.append(seg)
+            continue
+        covering = [seg, *_counted(seg, silences, duration_ms)]
+        start = min(s["startMs"] for s in covering)
+        end = max(s["endMs"] for s in covering)
+        if duration_ms is not None and end >= duration_ms - NEAR_START_MS:
+            seg = {**seg, "endMs": end}
+        if roll is not None and start < reach:
+            roll["endMs"] = max(roll["endMs"], seg["endMs"])
+            roll["confidence"] = max(roll["confidence"], seg["confidence"])
+            reach = max(reach, end)
+        else:
+            roll, reach = dict(seg), end
+            out.append(roll)
+    return out
+
+
 def _ranked_length(seg: dict, silences: list[dict], duration_ms: int | None) -> int:
     """The length `seg` is ranked by among those of its source. A black
-    window counts from the first to the last moment it or a silence over it
-    covers: at a fade the picture can be back long before the sound, and
-    another black window isn't to win for that. The silences that count are
-    the pauses, and those that don't end before SOUND_BACK_SHARE of a known
-    runtime (quiet credits); a quiet scene's doesn't. Its boundaries
-    stay."""
+    window counts from the first to the last moment it or a silence that is
+    part of it (_counted) covers: at a fade the picture can be back long
+    before the sound, and another black window isn't to win for that."""
     covering = [seg]
     if seg["source"] == "blackframe":
-        covering += _pauses(seg, silences)
-        if duration_ms is not None:
-            back_by = _back_by(duration_ms)
-            covering += [s for s in silences if s["endMs"] >= back_by and _overlap(seg, s)]
+        covering += _counted(seg, silences, duration_ms)
     return max(s["endMs"] for s in covering) - min(s["startMs"] for s in covering)
 
 

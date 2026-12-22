@@ -99,10 +99,10 @@ def test_dark_silent_scenes_alone_give_no_credits(monkeypatch) -> None:
     assert _markers(monkeypatch, "movie", DARK_SCENES_SILENT, DARK_SCENES_BLACK) == []
 
 
-def test_credits_without_a_sound_to_the_end_keep_their_black_start(monkeypatch) -> None:
+def test_credits_without_a_sound_to_the_end_run_from_their_black_to_it(monkeypatch) -> None:
     # The silence runs to the end of the film: no scene follows it.
     assert _markers(monkeypatch, "movie", [(8_100.0, 8_399.0)], [(8_100.0, 8_103.0)]) == [
-        ("credits", 8_100_000, 8_103_000, "blackframe")]
+        ("credits", 8_100_000, 8_399_000, "blackframe")]
 
 
 @pytest.mark.parametrize(("quiet", "roll"), [
@@ -203,6 +203,17 @@ def test_a_short_black_later_on_does_not_beat_the_fade_with_its_pause(
 def test_a_long_silence_to_93_percent_or_later_counts_for_the_ranking(other: Window) -> None:
     fade = (8_040.0, 8_043.5)
     assert _credits([fade, other], [(8_040.0, 8_085.0)]) == [fade]
+
+
+def test_joined_black_windows_keep_the_best_confidence_among_them() -> None:
+    # Only the second window has a pause at it.
+    fades = [_seg("credits", s, e, "blackframe", 0.70)
+             for s, e in ((8_040_000, 8_043_000), (8_090_000, 8_130_000))]
+    quiet = [_seg("credits", s, e, "silence", 0.40)
+             for s, e in ((8_041_000, 8_100_000), (8_128_000, 8_134_000))]
+    [credits] = merge([fades, quiet], duration_ms=FILM_S * 1000)
+    assert (credits["startMs"], credits["endMs"]) == (8_040_000, 8_134_000)
+    assert credits["confidence"] == pytest.approx(0.70 + AGREEMENT_BONUS)
 
 
 def test_a_long_silence_in_the_middle_of_the_film_does_not_count_for_the_ranking() -> None:
