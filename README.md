@@ -759,6 +759,19 @@ apart from an examination of the pictures:
 - HEVC's frame doubling and tripling give no `repeat_pict` in 7.1:
   `repeatFrames` is 0 for them.
 
+## The length of a title
+
+Every rule about where a title ends goes by the length measured on its file:
+the scans of the last 15 % (black frames, silence), the credits tail of
+`chromaprint` and the credit cues of the subtitles, a segment that runs to
+the end, the shares of the runtime below, and the keyframe's window. It is
+measured once a pass: the header's duration as the chapter step reads it,
+else what ffprobe works out of the file. The catalog's runtime, which can be
+a metadata provider's (whole minutes, another cut or speed), is used only
+where neither gives one (none, zero, or more than a day); the log says so
+(`length.from_catalog`). A file of several episodes is one thing to play: its
+length is the whole file's. Below, "runtime" is this length.
+
 ## One intro, one credits
 
 A title gets at most one segment of a kind (intro, recap, credits,

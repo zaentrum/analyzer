@@ -103,6 +103,9 @@ class ChapterRead:
     seconds: float = 0.0
     probe: str | None = None
     file_size: int | None = None
+    # the file's length as its header says it (its format's duration, else
+    # its longest stream's); None when it says none. Not reported.
+    length_ms: int | None = None
     # the read ran out of its time (timed_out), or was stopped (interrupted);
     # transient: it failed for the storage or the worker, which says nothing
     # of the file (no file to read, no answer in time, an error of the
@@ -243,6 +246,7 @@ def read(
         # leaves none and exits 0 all the same
         return failed(f"ffprobe found no chapter and said: {why}", bool(STORAGE_ERRORS.search(why)))
     done.ok, done.found = True, len(raw)
+    done.length_ms = _length_of(probed)
     done.chapters = marks(raw, _end_of(probed, duration_ms))
     left = done.found - len(done.chapters)
     if left:
@@ -352,9 +356,20 @@ def _end_of(probed: dict, duration_ms: int | None) -> int | None:
     """Where the file ends, in ms: its format's duration (from its start),
     else its longest stream's, else the catalog's length of the title."""
     fmt = probed.get("format") or {}
-    duration = _to_ms(fmt.get("duration"))
+    length = _length_of(probed)
+    if length is None:
+        return duration_ms if duration_ms and duration_ms > 0 else None
+    if (_to_ms(fmt.get("duration")) or 0) > 0:
+        return length + max(_to_ms(fmt.get("start_time")) or 0, 0)
+    return length
+
+
+def _length_of(probed: dict) -> int | None:
+    """The file's length in ms as its header says it: its format's duration,
+    else its longest stream's, else None."""
+    duration = _to_ms((probed.get("format") or {}).get("duration"))
     if duration is not None and duration > 0:
-        return duration + max(_to_ms(fmt.get("start_time")) or 0, 0)
+        return duration
     longest = max(
         (
             _to_ms(s.get("duration")) or 0
@@ -363,9 +378,7 @@ def _end_of(probed: dict, duration_ms: int | None) -> int | None:
         ),
         default=0,
     )
-    if longest > 0:
-        return longest
-    return duration_ms if duration_ms and duration_ms > 0 else None
+    return longest if longest > 0 else None
 
 
 def _title(t: Any) -> str | None:

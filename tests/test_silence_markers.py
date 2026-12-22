@@ -55,7 +55,7 @@ def _markers(monkeypatch, type_: str, silences: list[Window], blacks: list[Windo
                ("silence", silence.detect(item.path, ms))]
     assert len(signals[1][1]) == len(blacks) and len(signals[2][1]) == len(silences)
     return [(s["kind"], s["startMs"], s["endMs"], s["source"])
-            for s in worker._fuse(item, signals, [])]
+            for s in worker._fuse(item, signals, [], ms)]
 
 
 # A quiet title: 24 silences in its first ten minutes, one of them as long as

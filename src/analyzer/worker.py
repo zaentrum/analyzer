@@ -34,7 +34,17 @@ from confluent_kafka import Consumer, Producer
 
 from . import kafka
 from .katalog import ClaimedItem, KatalogClient, ServerError, Unavailable
-from .pipelines import blackframe, chapters, chromaprint, fuser, keyframe, silence, subtitles, tidb
+from .pipelines import (
+    blackframe,
+    chapters,
+    chromaprint,
+    fuser,
+    keyframe,
+    length,
+    silence,
+    subtitles,
+    tidb,
+)
 
 # Segment kinds that don't make sense for a given media type. Movies are
 # standalone — they have no recurring theme tune or "Previously on…"
@@ -163,6 +173,13 @@ def analyze_one(
     chapter_segments = chapter_result.segments
     chapter_atoms    = chapter_result.chapters
 
+    # The file's length, measured once: every rule about the title's end goes
+    # by it, the catalog's runtime only where it can't be measured.
+    duration_ms = length.of(
+        item.path, chapter_result.read.length_ms if chapter_result.read else None,
+        item.duration_ms, item_id=item.id,
+    )
+
     def chapter_signal() -> list[dict]:
         if not chapter_result.ok:
             raise ChapterReadFailed(chapter_result.error or "the header could not be read")
@@ -196,7 +213,7 @@ def analyze_one(
                 tmdb_id=item.tmdb_id,
                 season=item.season_number,
                 episode=item.episode_number,
-                duration_ms=item.duration_ms,
+                duration_ms=duration_ms,
                 media_type="movie" if item.type == "movie" else "tv",
             ),
         ),
@@ -208,9 +225,9 @@ def analyze_one(
         # detector above: the step writes the chapters, and says the
         # catalog holds what the header holds.
         ("chapter",    chapter_signal),
-        ("subtitle",   lambda: subtitles.detect(item.path, item.duration_ms)),
-        ("blackframe", lambda: blackframe.detect(item.path, item.duration_ms)),
-        ("silence",    lambda: silence.detect(item.path, item.duration_ms)),
+        ("subtitle",   lambda: subtitles.detect(item.path, duration_ms)),
+        ("blackframe", lambda: blackframe.detect(item.path, duration_ms)),
+        ("silence",    lambda: silence.detect(item.path, duration_ms)),
     ]
     siblings_error: str | None = None
     if item.type == "episode" and client is not None:
@@ -226,7 +243,7 @@ def analyze_one(
             sibling_paths = [s.path for s in siblings if os.path.exists(s.path)]
             pipelines.append((
                 "chromaprint",
-                lambda: chromaprint.detect(item.path, item.duration_ms, sibling_paths),
+                lambda: chromaprint.detect(item.path, duration_ms, sibling_paths),
             ))
 
     # Skip pipelines whose step has already been answered by a previous
@@ -326,14 +343,14 @@ def analyze_one(
                     # whose reads fail again and again is settled
                     client.report_chapters_failed(item.id, chapter_result.report(item.path))
                 client.upsert_step(item.id, name, "failed", error=str(e)[:300])
-    fused = _fuse(item, signals, kept)
+    fused = _fuse(item, signals, kept, duration_ms)
 
     # Self-thumbnail fallback: for an item TMDB/fanart had no image for, extract a
     # representative keyframe (avoiding intro/credits + black frames, from the
     # segments just fused) and submit it as artwork. Best-effort — never fails the
     # analyze pass.
     if client is not None:
-        _maybe_extract_keyframe(item, fused or [], client)
+        _maybe_extract_keyframe(item, fused or [], client, duration_ms)
 
     return AnalyzeResult(segments=fused, chapters=chapters_read,
                          found_by=tuple(name for name, sig in signals if sig))
@@ -354,6 +371,7 @@ def _fuse(
     item: ClaimedItem,
     signals: list[tuple[str, list[dict]]],
     kept: list[tuple[str, Callable[[], list[dict]]]],
+    duration_ms: int | None,
 ) -> list[dict] | None:
     """The item's segments from what this pass's pipelines found, or None to
     leave the catalog's as they are.
@@ -391,8 +409,8 @@ def _fuse(
                 log.warning("segments.kept", item_id=item.id, reason=f"{name} found nothing")
                 return None
             signals = [*signals, (name, found)]
-    # The runtime bounds an intro and a recap too (a quarter of it at most).
-    fused = fuser.merge([sig for _, sig in signals], duration_ms=item.duration_ms)
+    # The length bounds an intro and a recap too (a quarter of it at most).
+    fused = fuser.merge([sig for _, sig in signals], duration_ms=duration_ms)
     # Drop segments that don't apply to this media type (e.g. intro on a
     # movie is always noise — movies aren't a recurring series).
     drop_kinds = SUPPRESSED_KINDS.get(item.type, set())
@@ -401,7 +419,9 @@ def _fuse(
     return fused
 
 
-def _maybe_extract_keyframe(item: ClaimedItem, segments: list[dict], client: KatalogClient) -> None:
+def _maybe_extract_keyframe(
+    item: ClaimedItem, segments: list[dict], client: KatalogClient, duration_ms: int | None,
+) -> None:
     """Fill a missing poster/backdrop from a video keyframe. Episodes get it as
     their BACKDROP (poster stays the series image, so each episode shows a unique
     still); a poster-less movie/series gets it as poster+backdrop. Off via
@@ -415,7 +435,7 @@ def _maybe_extract_keyframe(item: ClaimedItem, segments: list[dict], client: Kat
     if not kinds:
         return
     try:
-        jpeg = keyframe.extract(item.path, item.duration_ms, segments)
+        jpeg = keyframe.extract(item.path, duration_ms, segments)
     except Exception as e:  # noqa: BLE001 - best-effort, must not fail analyze
         log.warning("keyframe.extract_failed", item_id=item.id, error=str(e)[:200])
         return
