@@ -312,6 +312,22 @@ class KatalogClient:
         Unavailable, or finished work would be analyzed again. Any other 4xx
         returns {}, so the pass falls through to doing the work. A server error
         waited with no longer (server_errors_refused) raises."""
+        return self._step_list(item_id)[0]
+
+    def takes_unstored(self, item_id: str) -> bool:
+        """Whether the catalog takes, with the report of a title's failure, the
+        steps whose segments are not stored (`fail`): its step list says so. An
+        older catalog's does not, and a list that is refused, or keeps failing
+        past its wait, says nothing: no. Raises Unavailable while it cannot
+        say."""
+        try:
+            return self._step_list(item_id)[1]
+        except httpx.HTTPStatusError:
+            return False
+
+    def _step_list(self, item_id: str) -> tuple[dict[str, str], bool]:
+        """The statuses of an item's steps, and whether the list says that a
+        failure takes the steps whose segments are not stored."""
         try:
             resp = self._ask(
                 "GET",
@@ -324,10 +340,11 @@ class KatalogClient:
                     status=resp.status_code,
                     body=resp.text[:200],
                 )
-                return {}
+                return {}, False
             body = resp.json()
             steps = body.get("steps") or {}
-            return {str(k): str(v) for k, v in steps.items()}
+            return ({str(k): str(v) for k, v in steps.items()},
+                    body.get("takesUnstoredSteps") is True)
         except (Unavailable, httpx.HTTPStatusError):
             raise
         except Exception as e:
@@ -794,27 +811,41 @@ class KatalogClient:
         self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
                      {"status": "failed", "error": _sendable(error)[:500]})
 
-    def fail(self, item_id: str, reason: str) -> None:
-        """Report an item failed. The commit waits for this one (_record)."""
-        self._record(item_id, "POST", f"/api/analyze/items/{item_id}/fail",
-                     {"reason": _sendable(reason)})
+    def fail(self, item_id: str, reason: str, unstored: tuple[str, ...] = ()) -> bool:
+        """Report an item failed, naming in `unstored` the steps whose segments
+        are not stored, which the catalog then fails with it (`takes_unstored`).
+        The commit waits for this one (_record). False when steps were named
+        and the answer does not list those it failed: an older catalog
+        answered, which skipped them."""
+        body: dict[str, Any] = {"reason": _sendable(reason)}
+        if unstored:
+            body["unstoredSteps"] = list(unstored)
+        resp = self._record(item_id, "POST", f"/api/analyze/items/{item_id}/fail", body)
+        if not unstored or resp is None:
+            return True
+        try:
+            return "unstoredSteps" in resp.json()
+        except (ValueError, TypeError):
+            return False
 
-    def _record(self, item_id: str, method: str, path: str, body: dict[str, Any]) -> None:
+    def _record(
+        self, item_id: str, method: str, path: str, body: dict[str, Any],
+    ) -> httpx.Response | None:
         """A report of a failure, which the commit of the message in hand
-        depends on. Returns once the catalog has taken it, or answers that it
-        does not know the item: 404 to the report, or to a read of the item (a
-        title gone meanwhile may have its report refused otherwise). Raises
-        Unavailable until then: a message committed unrecorded loses the
-        title."""
+        depends on. Returns the answer once the catalog has taken it, or None
+        when it says that it does not know the item: 404 to the report, or to a
+        read of the item (a title gone meanwhile may have its report refused
+        otherwise). Raises Unavailable until then: a message committed
+        unrecorded loses the title."""
         try:
             resp = self._ask(method, path, json=body)
         except httpx.HTTPStatusError as e:  # a server error waited with no longer
             resp = e.response
         if resp.is_success:
-            return
+            return resp
         if resp.status_code == 404 or self._unknown(item_id):
             log.warning("fail.item_unknown", item_id=item_id, status=resp.status_code)
-            return
+            return None
         log.warning(
             "fail.report_failed",
             item_id=item_id,

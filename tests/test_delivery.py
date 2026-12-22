@@ -1189,3 +1189,179 @@ def test_a_secret_changed_during_a_title_keeps_its_segments_for_later(loop: Loop
     assert loop.catalog.failures() == [] and loop.found.calls == PASS
     assert len(loop.catalog.segment_writes()) == 1
     assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+# --------------------------- the steps not stored, with the title's failure
+class TakingCatalog(AwayCatalog):
+    """A catalog that takes the steps not stored with the title's failure: its
+    step list says so, and a failure's answer lists them. With `echoes` False
+    an older one answers the failure, the list unread."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path)
+        self.echoes = True
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        answer = super().__call__(request)
+        path = request.url.path
+        if answer.status_code != 200 or path == "/token" or OTHER in path:
+            return answer
+        if request.method == "GET" and path.endswith("/steps"):
+            return httpx.Response(200, json={**answer.json(), "takesUnstoredSteps": True})
+        if path.endswith("/fail") and self.echoes:
+            named = json.loads(request.content).get("unstoredSteps", [])
+            self.steps.update(dict.fromkeys(named, "failed"))
+            return httpx.Response(200, json={"unstoredSteps": named})
+        return answer
+
+
+@pytest.fixture
+def taking(loop: Loop) -> Loop:
+    loop.catalog = TakingCatalog(loop.catalog.path)
+    return loop
+
+
+def fail_reports(catalog: AwayCatalog) -> list[dict]:
+    return [body for _m, path, body in catalog.writes if path.endswith("/fail")]
+
+
+def reported_failed(catalog: AwayCatalog) -> list[str]:
+    return [path.rsplit("/", 1)[1] for _m, path, body in catalog.writes
+            if "/steps/" in path and body["status"] == "failed"]
+
+
+def test_a_catalog_that_takes_them_hears_of_the_steps_in_one_report(taking: Loop) -> None:
+    taking.catalog.away = {"segments": 400}
+    broker = taking.broker()
+    taking.run(broker)
+    [report] = fail_reports(taking.catalog)
+    assert report["unstoredSteps"] == FINDERS
+    assert report["reason"].startswith("Client error '400 Bad Request'")
+    assert reported_failed(taking.catalog) == []
+    assert taking.catalog.steps == {**STORED, **dict.fromkeys(FINDERS, "failed")}
+    assert broker.committed() == [0]
+
+
+def test_a_restart_before_the_one_report_is_taken_runs_the_steps_again(taking: Loop) -> None:
+    taking.catalog.away = {"segments": 400, "fail": 400}
+    first = taking.broker()
+    stop_at_the_first_wait(first)
+    taking.run(first)
+    assert first.committed() == []
+    left_then = dict(taking.catalog.steps)
+    assert_run_again_and_stored(taking, restarted(taking))
+    assert left_then == NOT_YET
+
+
+def test_the_one_report_is_made_again_until_it_is_taken(taking: Loop) -> None:
+    taking.catalog.away = {"segments": 400, "fail": 503}
+    broker = taking.broker()
+    back_after(broker.stop, taking.catalog, 2)
+    taking.run(broker)
+    assert [report["unstoredSteps"] for report in fail_reports(taking.catalog)] == [FINDERS]
+    assert taking.found.calls == PASS
+    assert broker.committed() == [0]
+
+
+def test_steps_an_older_catalog_skipped_are_reported_failed_after_all(taking: Loop) -> None:
+    # The list said the catalog takes them; the failure is answered without:
+    # an older one, during a rollout.
+    taking.catalog.echoes = False
+    taking.catalog.away = {"segments": 400}
+    broker = taking.broker()
+    taking.run(broker)
+    assert [path.rsplit("/", 1)[1] for _m, path, body in taking.catalog.writes
+            if path.endswith("/fail") or body.get("status") == "failed"] == ["fail", *FINDERS]
+    assert broker.committed() == [0]
+
+
+def test_the_reports_after_an_older_catalogs_answer_are_waited_for(taking: Loop) -> None:
+    taking.catalog.echoes = False
+    taking.catalog.away = {"segments": 400, "step": 503}
+    taking.catalog.first = {"step": PASS_REPORTS}
+    broker = taking.broker()
+    held: list[list[int]] = []
+
+    def change(waits: int) -> None:
+        held.append(broker.committed())
+        if waits == 2:
+            taking.catalog.away = {}
+
+    broker.stop.on_wait = change
+    taking.run(broker)
+    assert held == [[], []]
+    assert reported_failed(taking.catalog) == FINDERS
+    assert broker.committed() == [0]
+
+
+def test_a_step_whose_start_the_catalog_missed_is_reported_by_itself(taking: Loop) -> None:
+    # tidb's in_progress is refused: to the catalog the step waits, as one set
+    # waiting again does, and the report would leave it so.
+    def once() -> httpx.Response:
+        del taking.catalog.away["step"]
+        return httpx.Response(400, text="not this")
+
+    taking.catalog.away = {"step": once, "segments": 400}
+    taking.run(taking.broker())
+    assert reported_failed(taking.catalog) == ["tidb"]
+    [report] = fail_reports(taking.catalog)
+    assert report["unstoredSteps"] == ["subtitle", "blackframe"]
+
+
+def test_the_steps_stay_for_the_one_report_while_another_waits_for_its_own(
+    taking: Loop,
+) -> None:
+    # tidb, whose start was missed, is reported by itself, and that report is
+    # not taken at once: the others are still for the report of the failure.
+    away = taking.catalog.away
+    writes: list[int] = []
+
+    def missed() -> httpx.Response:
+        del away["step"]
+        return httpx.Response(400, text="not this")
+
+    def not_now() -> httpx.Response:
+        del away["step"]
+        return httpx.Response(503)
+
+    def refused() -> httpx.Response:
+        if not writes:
+            away["step"] = not_now
+        writes.append(1)
+        return httpx.Response(400, text="not this")
+
+    away.update(step=missed, segments=refused)
+    broker = taking.broker()
+    taking.run(broker)
+    assert broker.stop.waited == [30] and len(writes) == 2
+    assert reported_failed(taking.catalog) == ["tidb"]
+    [report] = fail_reports(taking.catalog)
+    assert report["unstoredSteps"] == ["subtitle", "blackframe"]
+    assert broker.committed() == [0]
+
+
+def test_a_step_list_that_keeps_answering_500_has_the_steps_reported_one_by_one(
+    taking: Loop,
+) -> None:
+    # The segments are refused, and from then on the list that says what the
+    # catalog takes answers 500: past its wait that says nothing.
+    def refused() -> httpx.Response:
+        taking.catalog.away["steps"] = 500
+        return httpx.Response(400, text="not this")
+
+    taking.catalog.away = {"segments": refused}
+    broker = taking.broker()
+    taking.run(broker)
+    assert broker.stop.waited == [30] * PATIENCE
+    assert reported_failed(taking.catalog) == FINDERS
+    [report] = fail_reports(taking.catalog)
+    assert "unstoredSteps" not in report
+    assert broker.committed() == [0]
+
+
+def test_an_older_catalog_is_told_of_the_steps_one_by_one(loop: Loop) -> None:
+    loop.catalog.away = {"segments": 400}
+    loop.run(loop.broker())
+    assert reported_failed(loop.catalog) == FINDERS
+    [report] = fail_reports(loop.catalog)
+    assert "unstoredSteps" not in report

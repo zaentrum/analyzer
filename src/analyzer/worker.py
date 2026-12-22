@@ -753,7 +753,8 @@ def _handle_message(
         raise
     except Exception as e:
         log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
-        rest = owed[place] = _failed(client, item_id, str(e))
+        rest = owed[place] = _failed(
+            client, item_id, str(e), e if isinstance(e, SegmentsNotStored) else None)
         then = rest(producer)
     del owed[place]
     consumer.commit(message=msg)
@@ -887,11 +888,21 @@ def _hand_over(
                 # (an empty set too: left in progress, the steps would be
                 # skipped with the title's failure, and never retried)
                 refused = True
-                if steps is not None:
-                    steps.known.difference_update(held)  # failed, and claimed
                 status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
-                _fail_steps(client, item.id, tuple(held),
-                            f"http {status}" if status else type(e).__name__)
+                why = f"http {status}" if status else type(e).__name__
+                # A catalog that takes them hears of the steps with the title's
+                # failure, in one report: a restart before it is taken finds
+                # them unfinished. Not so a step it never had a word of: it
+                # reads pending there, as one set waiting again does.
+                together: tuple[str, ...] = ()
+                if held and client.takes_unstored(item.id):
+                    together = tuple(step for step in held if step in steps.known)
+                alone = tuple(step for step in held if step not in together)
+                if steps is not None:
+                    steps.known.difference_update(alone)  # failed, and claimed
+                _fail_steps(client, item.id, alone, why)
+                if together:
+                    raise SegmentsNotStored(e, together, why) from e
                 raise
             segments = None  # taken: not written again
             drop_if_set_waiting()  # before the done reports
@@ -922,18 +933,36 @@ def _fail_steps(
             raise NotRecorded(type(e).__name__) from e
 
 
-def _failed(client: KatalogClient, item_id: str, reason: str) -> Owed:
-    """What a failed item leaves to do: tell the catalog. Raises Unavailable
-    until it has recorded that, or says it does not know the item."""
+class SegmentsNotStored(Exception):
+    """The catalog refused a pass's segments (`cause`), and takes the steps
+    that found them, `steps`, with the title's failure."""
+
+    def __init__(self, cause: Exception, steps: tuple[str, ...], why: str) -> None:
+        super().__init__(str(cause))
+        self.steps = steps
+        self.why = why
+
+
+def _failed(
+    client: KatalogClient, item_id: str, reason: str,
+    unstored: SegmentsNotStored | None = None,
+) -> Owed:
+    """What a failed item leaves to do: tell the catalog, naming the steps of
+    `unstored`. Raises Unavailable until it has recorded that, or says it does
+    not know the item."""
 
     def report(_producer: Producer) -> Callable[[], None]:
         try:
-            client.fail(item_id, reason[:500])
+            taken = client.fail(item_id, reason[:500], unstored.steps if unstored else ())
         except Unavailable:
             raise
         except Exception as e:
             log.exception("consumer.fail_report_failed", item_id=item_id)
             raise NotRecorded(type(e).__name__) from e
+        if unstored and not taken:
+            # An older catalog answered (one rolled out or back meanwhile): it
+            # skipped the named steps. Reported failed now, they are retried.
+            _fail_steps(client, item_id, unstored.steps, unstored.why)
         return _nothing
 
     return report

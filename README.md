@@ -951,9 +951,16 @@ A message is committed once its work is in: the segments written and
   leaves the message as above, for as long as it takes (`fail.report_failed`),
   and the next message of the partition waits behind it.
 - Segments that are not stored (refused, or a 500 past its wait) leave no
-  step finished that found them: each is reported `failed`
-  (`segments not stored: …`), so the catalog retries it. A step the catalog
-  won't take that report of (`segments.step_not_marked`) holds the message
+  step finished that found them: each is failed (`segments not stored: …`),
+  so the catalog retries it. A catalog whose step list says
+  `takesUnstoredSteps` is told of them with the title's failure, in one report
+  (`unstoredSteps`): a worker that restarts before it is taken finds them
+  unfinished, and runs them again. An older catalog is told of each step
+  first, and of the title after. So too, of a step whose start the catalog
+  missed, and of all of them where the step list keeps answering 500 past its
+  wait. A catalog that said it takes them and answers the report without them
+  (one rolled back meanwhile) has them reported after it. A step the catalog
+  won't take its own report of (`segments.step_not_marked`) holds the message
   too: the segments are sent again with the next try.
 - The analysis is not run again for any of these: the worker keeps what is
   left to do, by the message's partition, offset and value, and does only
