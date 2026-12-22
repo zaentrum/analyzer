@@ -33,7 +33,7 @@ import structlog
 from confluent_kafka import Consumer, Producer
 
 from . import kafka
-from .katalog import ClaimedItem, KatalogClient, ServerError, Unavailable
+from .katalog import ClaimedItem, KatalogClient, NotRecorded, ServerError, Unavailable
 from .pipelines import (
     blackframe,
     chapters,
@@ -77,8 +77,10 @@ CATALOG_PAUSE_SECONDS = 30.0
 # How long, in all, one message is waited with over a server error of the
 # catalog's own (katalog.ServerError, a plain 500). It may be of this one
 # title, which would hold its partition for ever: from then on it counts as
-# a refusal does, the title fails and the next message comes. A catalog that
-# is away (no answer, 502, 503, 504, no token) is waited for without end.
+# a refusal does, and the title fails. A catalog that is away (no answer, 502,
+# 503, 504, no token) or takes nothing from this worker (401, 403, 408, 429)
+# is waited for without end, and so is one that has not recorded a failure:
+# the message of a failed title is committed once it has.
 SERVER_ERROR_WAIT_SECONDS = 300.0
 
 # What is left to do for a consumed message before its offset is committed:
@@ -560,17 +562,18 @@ def run_event_consumer(
          preserved — they are the state the Activity monitor reads).
       5. Success: write the segments, produce the analyzed event, and
          commit once the broker has taken it. Failure: mark the item
-         failed, then commit (avoid a poison-loop). The offset is only
-         committed once we're done, so a crash mid-work reprocesses.
+         failed, and commit once the catalog has recorded that, or says it
+         does not know the item. The offset is only committed once we're
+         done, so a crash mid-work reprocesses.
       6. The title goes to the picture worker (not on a retry), which
          never holds the next message up.
 
     A broker that does not take the event (kafka.Undelivered, after a
-    round of tries) and a catalog that cannot answer (Unavailable) leave
-    the message uncommitted: it is rewound and comes again. What was done
-    for it is kept (`owed`), so only what is left is done then: the
-    analysis never runs again for that. A catalog that is away is waited
-    for without end; a plain 500 of its own (ServerError) for
+    round of tries) and a catalog that cannot answer or has not recorded a
+    failure (Unavailable) leave the message uncommitted: it is rewound and
+    comes again. What was done for it is kept (`owed`), so only what is left
+    is done then: the analysis never runs again for that. A catalog that is
+    away is waited for without end; a plain 500 of its own (ServerError) for
     SERVER_ERROR_WAIT_SECONDS a message, then it counts as a refusal.
     """
     consumer: Consumer | None = None
@@ -805,31 +808,34 @@ def _fail_steps(
     client: KatalogClient, item_id: str, steps: tuple[str, ...], error: Exception,
 ) -> None:
     """The segments of a pass are not stored: the steps that found them are
-    not left finished, so the catalog retries them. Raises Unavailable while
-    it can't be told."""
+    not left finished, so the catalog retries them. Raises Unavailable until
+    it has taken each report: the pass's segments are then sent again with
+    the next try, and are stored after all or refused and reported again."""
     status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
     why = f"http {status}" if status else type(error).__name__
     for step in steps:
         try:
             client.mark_step_failed(item_id, step, f"segments not stored: {why}")
-        except Unavailable:
-            raise
         except Exception as e:
             log.error("segments.step_not_marked", item_id=item_id, step=step,
                       error=str(e)[:200])
+            if isinstance(e, Unavailable):
+                raise
+            raise NotRecorded(type(e).__name__) from e
 
 
 def _failed(client: KatalogClient, item_id: str, reason: str) -> Owed:
-    """What a failed item leaves to do: tell the catalog, which raises
-    Unavailable while it can't be told."""
+    """What a failed item leaves to do: tell the catalog. Raises Unavailable
+    until it has recorded that, or says it does not know the item."""
 
     def report(_producer: Producer) -> Callable[[], None]:
         try:
             client.fail(item_id, reason[:500])
         except Unavailable:
             raise
-        except Exception:
+        except Exception as e:
             log.exception("consumer.fail_report_failed", item_id=item_id)
+            raise NotRecorded(type(e).__name__) from e
         return _nothing
 
     return report

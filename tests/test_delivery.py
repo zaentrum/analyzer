@@ -528,11 +528,12 @@ def test_a_title_the_catalog_cannot_be_told_failed_waits(loop: Loop) -> None:
     assert reason.startswith("file missing: ")
 
 
+@pytest.mark.parametrize("status", [400, 422])
 @pytest.mark.parametrize("part", ["item", "segments"])
-def test_an_answer_that_refuses_is_not_waited_for(loop: Loop, part: str) -> None:
-    # A 4xx is no outage: the title is marked failed and the message done
-    # with, as before.
-    loop.catalog.away = {part: 403}
+def test_an_answer_that_refuses_is_not_waited_for(loop: Loop, part: str, status: int) -> None:
+    # A 4xx of the title's own is no outage: the title is marked failed and,
+    # the catalog having that, the message done with.
+    loop.catalog.away = {part: status}
     broker = loop.broker()
     loop.run(broker)
     assert broker.committed() == [0] and broker.stop.waited == []
@@ -588,17 +589,174 @@ def test_a_title_whose_read_keeps_answering_500_fails_and_the_next_one_goes_on(
     assert broker.did("taken", "commit") == [("commit", 0), ("taken", OTHER), ("commit", 1)]
 
 
-def test_a_catalog_that_answers_500_to_everything_of_a_title_does_not_hold_the_next(
+def committed_at_each_wait(broker: Broker, change) -> list[int]:
+    """What is committed while the loop waits; `change(waits)` is called then."""
+    committed: list[int] = []
+
+    def on_wait(waits: int) -> None:
+        committed.extend(broker.committed())
+        change(waits)
+
+    broker.stop.on_wait = on_wait
+    return committed
+
+
+def test_a_catalog_that_answers_500_to_everything_of_a_title_holds_it_until_the_failure_is_recorded(
     loop: Loop,
 ) -> None:
-    # The failure report is refused too: it is logged, and the message done.
     loop.catalog.away = {"all": 500}
     loop.catalog.broken = ITEM
     broker = loop.broker(events=two_titles())
+
+    def change(waits: int) -> None:
+        if waits == 3 * PATIENCE:
+            loop.catalog.away = {"item": 500}  # reports are taken again
+
+    committed = committed_at_each_wait(broker, change)
     logs = loop.run(broker)
-    assert broker.stop.waited == [30] * PATIENCE
-    assert [e["item_id"] for e in lines(logs, "consumer.fail_report_failed")] == [ITEM]
+    assert broker.stop.waited == [30] * (3 * PATIENCE) and committed == []
+    assert failed_titles(loop.catalog) == [ITEM]
+    assert lines(logs, "fail.report_failed")
     assert broker.did("taken", "commit") == [("commit", 0), ("taken", OTHER), ("commit", 1)]
+
+
+# ------------------------------------------------------ a failure not recorded
+# Also the 4xx that are of no title (401, 403, 408, 429).
+REFUSALS = [401, 403, 408, 429]
+NOT_TAKEN = [500, 501, 400, 409, 422, *REFUSALS]
+
+
+@pytest.mark.parametrize("status", NOT_TAKEN)
+def test_a_failed_title_is_not_committed_before_the_catalog_has_recorded_it(
+    loop: Loop, status: int,
+) -> None:
+    # The segments are refused after the analysis, then the failure report.
+    loop.catalog.away = {"segments": 400, "fail": status}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == 3 * PATIENCE:
+            loop.catalog.away = {}
+
+    committed = committed_at_each_wait(broker, change)
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (3 * PATIENCE) and committed == []
+    assert failed_titles(loop.catalog) == [ITEM] and broker.committed() == [0]
+    # only the report is made again: no second analysis, the segments not sent
+    assert loop.found.calls == PASS and loop.catalog.segment_writes() == []
+    assert broker.sends == []
+
+
+@pytest.mark.parametrize("status", [503, *NOT_TAKEN])
+def test_a_missing_file_is_not_committed_before_the_catalog_has_recorded_it(
+    loop: Loop, status: int,
+) -> None:
+    loop.catalog.path = loop.catalog.path.with_name("gone.mkv")
+    loop.catalog.away = {"fail": status}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 3 * PATIENCE)
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (3 * PATIENCE)
+    assert len(failed_titles(loop.catalog)) == 1 and broker.committed() == [0]
+
+
+def test_a_failure_of_a_title_the_catalog_does_not_know_is_not_waited_for(loop: Loop) -> None:
+    loop.catalog.path = loop.catalog.path.with_name("gone.mkv")
+    loop.catalog.away = {"fail": 404}
+    broker = loop.broker()
+    logs = loop.run(broker)
+    assert broker.stop.waited == [] and broker.committed() == [0]
+    assert [e["item_id"] for e in lines(logs, "fail.item_unknown")] == [ITEM]
+
+
+@pytest.mark.parametrize(("status", "waits"), [(500, PATIENCE), (400, 0)])
+def test_a_title_gone_meanwhile_is_committed_though_its_failure_is_not_taken(
+    loop: Loop, status: int, waits: int,
+) -> None:
+    # Its item is read once; then the catalog knows it no more.
+    loop.catalog.path = loop.catalog.path.with_name("gone.mkv")
+    loop.catalog.away = {"item": 404, "fail": status}
+    loop.catalog.first = {"item": 1}
+    broker = loop.broker()
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * waits and broker.committed() == [0]
+    assert [e["item_id"] for e in lines(logs, "fail.item_unknown")] == [ITEM]
+
+
+def test_a_reason_the_catalog_could_never_take_is_sent_so_that_it_can(loop: Loop) -> None:
+    # No NUL (its database has none) and no lone surrogate (no UTF-8): sent as
+    # they are, the report would be waited for without end.
+    client = KatalogClient(BASE, f"{BASE}/token", "worker", "not-a-secret")
+    client._http = httpx.Client(transport=httpx.MockTransport(loop.catalog))
+    client.fail(ITEM, "file missing: a\x00b\udcff")
+    assert loop.catalog.failures() == ["file missing: ab?"]
+
+
+@pytest.mark.parametrize("status", [500, 400, *REFUSALS])
+def test_segments_and_step_report_refused_leave_the_message_uncommitted(
+    loop: Loop, status: int,
+) -> None:
+    # The passes' own step reports are taken; then the segments are refused,
+    # and the report that the steps which found them failed.
+    loop.catalog.away = {"segments": 500}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == PATIENCE:
+            loop.catalog.away = {"segments": 500, "step": status}
+        if waits == 3 * PATIENCE:
+            loop.catalog.away = {"segments": 500}
+
+    committed = committed_at_each_wait(broker, change)
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * (3 * PATIENCE) and committed == []
+    assert {e["item_id"] for e in lines(logs, "segments.step_not_marked")} == {ITEM}
+    assert left(loop.catalog) == NOT_STORED
+    assert failed_titles(loop.catalog) == [ITEM] and broker.committed() == [0]
+    assert loop.found.calls == PASS
+
+
+def test_segments_the_catalog_takes_after_all_leave_their_steps_done(loop: Loop) -> None:
+    # Refused with the step report, then taken: the title is not failed. The
+    # first ten step writes are the passes' own.
+    loop.catalog.away = {"segments": 400, "step": 400}
+    loop.catalog.first = {"step": 10}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 3)
+    loop.run(broker)
+    assert broker.stop.waited == [30] * 3
+    assert set(left(loop.catalog).values()) == {"done", "skipped"}
+    assert len(loop.catalog.segment_writes()) == 1 and loop.catalog.failures() == []
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+# --------------------------------------------------- refused, and of no title
+@pytest.mark.parametrize("status", REFUSALS)
+@pytest.mark.parametrize("part", ["item", "steps", "siblings", "segments"])
+def test_a_refusal_that_is_of_no_title_is_waited_for_without_end(
+    loop: Loop, part: str, status: int,
+) -> None:
+    loop.catalog.away = {part: status}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 3 * PATIENCE)
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * (3 * PATIENCE)
+    assert lines(logs, "consumer.catalog_unavailable") == [away(f"http {status}")] * (3 * PATIENCE)
+    assert loop.catalog.failures() == [] and loop.found.calls == PASS
+    assert len(loop.catalog.segment_writes()) == 1
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+@pytest.mark.parametrize("status", REFUSALS)
+def test_a_refused_step_list_is_not_read_as_empty(loop: Loop, status: int) -> None:
+    loop.catalog.steps = dict(DONE)
+    loop.catalog.away = {"steps": status}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog)
+    loop.run(broker)
+    assert loop.found.calls == []
+    assert broker.did("seek", "taken", "commit") == [
+        ("seek", 0), ("seek", 0), ("taken", ITEM), ("commit", 0)]
 
 
 def test_the_wait_over_500_is_one_for_the_message_and_counts_no_outage(loop: Loop) -> None:
@@ -659,7 +817,7 @@ NOT_STORED = {"tidb": "failed", "subtitle": "failed", "blackframe": "failed",
               "silence": "skipped", "chapter": "done"}
 
 
-@pytest.mark.parametrize(("status", "waits"), [(500, PATIENCE), (403, 0), (400, 0)])
+@pytest.mark.parametrize(("status", "waits"), [(500, PATIENCE), (409, 0), (400, 0)])
 def test_segments_that_are_not_stored_leave_no_step_finished_that_found_them(
     loop: Loop, status: int, waits: int,
 ) -> None:
@@ -714,21 +872,6 @@ def test_a_step_that_cannot_be_reported_failed_is_waited_for(loop: Loop) -> None
     assert broker.stop.waited == [30] * (PATIENCE + 1)
     assert left(loop.catalog) == NOT_STORED
     assert failed_titles(loop.catalog) == [ITEM] and broker.committed() == [0]
-
-
-def test_a_catalog_that_takes_no_step_report_either_is_logged(loop: Loop) -> None:
-    loop.catalog.away = {"segments": 500}
-    broker = loop.broker()
-
-    def change(waits: int) -> None:
-        if waits == PATIENCE:
-            loop.catalog.away = {"segments": 500, "step": 500}
-
-    broker.stop.on_wait = change
-    logs = loop.run(broker)
-    assert {e["step"] for e in lines(logs, "segments.step_not_marked")} == {
-        "tidb", "subtitle", "blackframe"}
-    assert broker.committed() == [0]
 
 
 # ------------------------------------------------------------------- the token

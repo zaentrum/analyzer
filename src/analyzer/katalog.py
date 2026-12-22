@@ -38,9 +38,13 @@ class ClaimTimedOut(Exception):
     """The catalog did not answer a claim in time: it is there, and slow."""
 
 
-# What says that the catalog is away: what a gateway answers while nothing
-# answers behind it, or a service that starts or stops.
-AWAY_STATUSES = frozenset({502, 503, 504})
+# What says that the catalog is away, or takes nothing from this worker: what
+# a gateway answers while nothing answers behind it, or a service that starts
+# or stops (502, 503, 504); a caller it does not admit (401: the token; 403:
+# the token's roles) and one that is to come later (408, 429). None of these
+# is of one title: on the routes this client calls, katalog-manager answers 401
+# and 403 before it looks at what is asked about.
+AWAY_STATUSES = frozenset({401, 403, 408, 429, 502, 503, 504})
 
 
 class Unavailable(Exception):
@@ -48,8 +52,9 @@ class Unavailable(Exception):
     does not answer in time, or answers one of AWAY_STATUSES; for a step list
     also an answer that cannot be read. Nothing is known then, or nothing was
     taken, so the message in hand must not be committed, however long this
-    lasts. A 4xx is not this (the token endpoint's apart: NoToken). Its kind
-    ServerError is waited with only so long."""
+    lasts. Any other 4xx is not this (the token endpoint's apart: NoToken, and
+    a report of a failure: NotRecorded). Its kind ServerError is waited with
+    only so long."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -68,6 +73,12 @@ class NoToken(Unavailable):
     """The token endpoint gave no token, whatever it answered, a 4xx too: a
     changed secret or a removed client is no title's fault, and no title may
     fail for it."""
+
+
+class NotRecorded(Unavailable):
+    """The catalog did not take the report of a failure, whatever it answered.
+    The message of the title that failed is not committed before it has,
+    however long this lasts."""
 
 
 @dataclass(frozen=True)
@@ -298,9 +309,9 @@ class KatalogClient:
         """Return the current status of every step on `item_id`. Used by
         the worker to skip pipelines whose step is already done or marked
         not_applicable. A list that cannot be had is unknown, not empty:
-        Unavailable, or finished work would be analyzed again. A 4xx returns
-        {}, so the pass falls through to doing the work. A server error waited
-        with no longer (server_errors_refused) raises."""
+        Unavailable, or finished work would be analyzed again. Any other 4xx
+        returns {}, so the pass falls through to doing the work. A server error
+        waited with no longer (server_errors_refused) raises."""
         try:
             resp = self._ask(
                 "GET",
@@ -753,28 +764,49 @@ class KatalogClient:
 
     def mark_step_failed(self, item_id: str, step: str, error: str) -> None:
         """Report a step failed that was reported finished, as what it found
-        is not stored. The commit waits for this one (_ask), unlike
+        is not stored. The commit waits for this one (_record), unlike
         upsert_step."""
-        resp = self._ask(
-            "PUT",
-            f"/api/analyze/items/{item_id}/steps/{step}",
-            json={"status": "failed", "error": error[:500]},
-        )
-        resp.raise_for_status()
+        self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
+                     {"status": "failed", "error": _sendable(error)[:500]})
 
     def fail(self, item_id: str, reason: str) -> None:
-        resp = self._ask(
-            "POST",
-            f"/api/analyze/items/{item_id}/fail",
-            json={"reason": reason},
+        """Report an item failed. The commit waits for this one (_record)."""
+        self._record(item_id, "POST", f"/api/analyze/items/{item_id}/fail",
+                     {"reason": _sendable(reason)})
+
+    def _record(self, item_id: str, method: str, path: str, body: dict[str, Any]) -> None:
+        """A report of a failure, which the commit of the message in hand
+        depends on. Returns once the catalog has taken it, or answers that it
+        does not know the item: 404 to the report, or to a read of the item (a
+        title gone meanwhile may have its report refused otherwise). Raises
+        Unavailable until then: a message committed unrecorded loses the
+        title."""
+        try:
+            resp = self._ask(method, path, json=body)
+        except httpx.HTTPStatusError as e:  # a server error waited with no longer
+            resp = e.response
+        if resp.is_success:
+            return
+        if resp.status_code == 404 or self._unknown(item_id):
+            log.warning("fail.item_unknown", item_id=item_id, status=resp.status_code)
+            return
+        log.warning(
+            "fail.report_failed",
+            item_id=item_id,
+            status=resp.status_code,
+            body=resp.text[:300],
         )
-        if resp.status_code >= 400:
-            log.warning(
-                "fail.report_failed",
-                item_id=item_id,
-                status=resp.status_code,
-                body=resp.text[:300],
-            )
+        raise NotRecorded(f"http {resp.status_code}")
+
+    def _unknown(self, item_id: str) -> bool:
+        """Whether the catalog says it does not know the item. Raises
+        Unavailable while it cannot say."""
+        try:
+            return self.get_item(item_id) is None
+        except Unavailable:
+            raise
+        except Exception:
+            return False
 
 
 def _oauth_error(refused: httpx.Response | None) -> str | None:
@@ -785,6 +817,13 @@ def _oauth_error(refused: httpx.Response | None) -> str | None:
     except (ValueError, AttributeError):
         return None
     return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
+
+
+def _sendable(text: str) -> str:
+    """`text` as the catalog can take it: no NUL (its database has none) and
+    no lone surrogate (no UTF-8). A report it could never take would be waited
+    for without end."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
 def _taken(status: int | None) -> bool:

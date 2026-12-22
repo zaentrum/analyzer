@@ -22,7 +22,8 @@ Contract (must match across every worker + the hub):
   send's delivery report is read, and a failed send is made again for
   SEND_SECONDS (produce_event). After that the consumed message is left
   uncommitted and read again (rewind), as it is when the catalog cannot
-  answer (katalog.Unavailable; a plain 500 only for so long).
+  answer or has not recorded a failure (katalog.Unavailable; a plain 500 of
+  a title's own only for so long).
 
 EVENT ENVELOPE (JSON value):
   {"eventId": <uuid4 hex>, "itemId": <str>, "type": <str>, "step": <str>,

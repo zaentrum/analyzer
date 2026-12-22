@@ -894,7 +894,7 @@ joining or leaving) waits until every busy replica has finished its item.
 ## Hand-over
 
 A message is committed once its work is in: the segments written and
-`analyzed` taken by the broker, or the failure reported to the catalog.
+`analyzed` taken by the broker, or the failure recorded by the catalog.
 
 - The delivery report of each send is read (`message.timeout.ms` 30 s). A
   failed send is made again after 1, 2, 4, 8, 16 and then every 30 s, for
@@ -906,21 +906,33 @@ A message is committed once its work is in: the segments written and
   (`consumer.catalog_unavailable`), the message left uncommitted, 30 s,
   and it is read again, for as long as it takes. So for the item, its
   steps, its siblings, the segment write and the failure report.
+- So too a catalog that takes nothing from the worker, or not now: 401,
+  403, 408, 429. None of these is of one title, so no title fails for it,
+  and a step list refused so is not an empty one.
 - A token endpoint that gives no token, whatever it answers, a 4xx too (a
   changed client secret), is the catalog away: no title fails for it. It is
   logged (`oidc.token_refused`, with the status and the OAuth error code).
 - Any other 5xx, a plain 500, may be of the one title. It is waited for the
   same way for 5 minutes in all for a message (`SERVER_ERROR_WAIT_SECONDS`
-  in `worker.py`); then it counts as a refusal: the title fails and the next
-  message comes. A siblings list is gone without, as a refused one is.
-- A 4xx of the catalog's is no outage: it is handled as before.
+  in `worker.py`); then it counts as a refusal: the title fails. A siblings
+  list is gone without, as a refused one is.
+- Any other 4xx of the catalog's is no outage: for the item and the segment
+  write the title fails, a step list counts as empty, a siblings list is
+  gone without.
+- A failed title's message is committed once the catalog has recorded the
+  failure, or says it does not know the item (404 to the report, or to the
+  item read after a report it did not take). Any other answer to the report
+  leaves the message as above, for as long as it takes (`fail.report_failed`),
+  and the next message of the partition waits behind it.
 - Segments that are not stored (refused, or a 500 past its wait) leave no
   step finished that found them: each is reported `failed`
   (`segments not stored: …`), so the catalog retries it. A step the catalog
-  won't take that report of either is logged (`segments.step_not_marked`).
-- The analysis is not run again for either: the worker keeps what is left
-  to do, by the message's partition, offset and value, and does only that.
-  A worker that restarted finds the steps terminal and sends the event.
+  won't take that report of (`segments.step_not_marked`) holds the message
+  too: the segments are sent again with the next try.
+- The analysis is not run again for any of these: the worker keeps what is
+  left to do, by the message's partition, offset and value, and does only
+  that. It keeps it in memory: a worker that restarted and finds the steps
+  terminal sends the event.
 - A stop ends the waiting. The send in flight has 3 s for its report.
 
 Step and chapter writes made during the analysis are not repeated: a step
