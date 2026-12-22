@@ -285,10 +285,18 @@ def test_partial_pass_keeps_the_segments_when_a_done_pass_cant_find_them_again(
         def broken(**_kwargs: object) -> list[dict]:
             raise RuntimeError("tidb down")
         monkeypatch.setattr(tidb, "detect", broken)
-    run(monkeypatch, catalog, [event()])
+    broker = run(monkeypatch, catalog, [event()])
     assert "blackframe" in found.calls
     assert catalog.segment_writes() == []
-    assert catalog.step_writes("blackframe")[-1] == ("blackframe", "done")
+    # what blackframe found is not stored: it is not done, and is retried
+    assert catalog.step_writes("blackframe")[-1] == ("blackframe", "failed")
+    [error] = [body["error"] for _m, path, body in catalog.writes
+               if path.endswith("/steps/blackframe") and body["status"] == "failed"]
+    assert error == "segments not stored: a finished step's could not be found again"
+    # silence found nothing: answered as ever; and the title goes on
+    assert catalog.step_writes("silence")[-1] == ("silence", "skipped")
+    assert [t for t, _e in broker.produced] == ["stube.catalog.item.analyzed"]
+    assert not any(path.endswith("/fail") for _m, path, _b in catalog.writes)
 
 
 # ----------------------------------------------- chromaprint waiting to run
@@ -565,19 +573,23 @@ def test_a_done_chapter_steps_share_comes_from_the_chapters_the_catalog_keeps(
     assert catalog.step_writes("blackframe")[-1] == ("blackframe", "done")
 
 
-def test_a_retry_of_the_chapter_step_runs_no_done_detector(monkeypatch, media) -> None:
-    # The header has an end-credits chapter now: that alone is no reason to
-    # decode the whole file again for the done detectors' share of the set.
+def test_a_retry_of_the_chapter_step_writes_the_segments_it_found(monkeypatch, media) -> None:
+    # The header marks the end credits: the step is done only with them
+    # stored, so the done detectors run again for their share of the set.
     catalog = Catalog(media, {**DONE, "chapter": "failed"})
     found = Detectors(monkeypatch)
     credits = {"title": "End Credits", "startMs": 2_550_000, "endMs": 2_600_000, "ordinal": 2}
     monkeypatch.setattr(chapters, "detect", lambda *_a, **_k: chapters.ChapterResult(
         segments=chapters.segments_of([credits]), chapters=[credits]))
     run(monkeypatch, catalog, [retry()])
-    assert found.calls == []
-    assert catalog.segment_writes() == []
+    assert found.calls == ["tidb", "subtitle", "blackframe"]
+    [segments] = catalog.segment_writes()
+    assert [(s["kind"], s["source"]) for s in segments] == [
+        ("intro", "tidb"), ("recap", "subtitle"), ("credits", "chapter")]
     assert [w["chapters"] for w in catalog.chapter_writes()] == [[credits]]
     assert catalog.step_writes("chapter")[-1] == ("chapter", "done")
+    # their steps stay as they were
+    assert {step for step, _status in catalog.step_writes()} == {"chapter"}
 
 
 def test_a_retry_reads_a_failed_chapter_step_again(monkeypatch, media) -> None:

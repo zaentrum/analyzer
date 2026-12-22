@@ -413,19 +413,18 @@ def _fuse(
     found nothing. Such a pass leaves the segments alone when its pipelines
     found nothing (they had contributed nothing either: they hadn't run, or
     failed), and otherwise runs the kept pipelines' detectors again, without
-    touching their steps, to write the whole item's set. A kept pipeline
-    that can't find again what it found (it fails, or finds nothing — tidb
-    answers an outage with nothing) leaves the segments alone rather than
-    have them written without its share. (`chapter` is done for a file with
-    chapters, segments or not, and its detector already ran above; a done
-    one whose header can't be read now gives the segments of the chapters
-    the catalog keeps, or none, and never keeps the others' from being
-    written.) Where only the chapter step found something (a retry of it)
-    the segments stay as they are: that is no reason to run the done
-    detectors again, each a decode of the whole file."""
+    touching their steps, to write the whole item's set — for the chapter
+    step's segments alone too, which its step is done with only once they are
+    stored. A kept pipeline that can't find again what it found (it fails, or
+    finds nothing — tidb answers an outage with nothing) leaves the segments
+    alone rather than have them written without its share. (`chapter` is done
+    for a file with chapters, segments or not, and its detector already ran
+    above; a done one whose header can't be read now gives the segments of
+    the chapters the catalog keeps, or none, and never keeps the others' from
+    being written.)"""
     if kept:
-        if not any(sig for name, sig in signals if name != "chapter"):
-            log.info("segments.kept", item_id=item.id, reason="nothing new but the chapters'",
+        if not any(sig for _, sig in signals):
+            log.info("segments.kept", item_id=item.id, reason="nothing new",
                      pipelines=[name for name, _ in kept])
             return None
         for name, run in kept:
@@ -813,6 +812,12 @@ def _hand_over(
 
     def hand_over(producer: Producer) -> Callable[[], None]:
         nonlocal segments, beaten, refused
+        if result.segments is None and held:
+            # The catalog's set stays as it is (_fuse): what these steps
+            # found is not in it.
+            _fail_steps(client, item.id, tuple(held),
+                        "a finished step's could not be found again")
+            held.clear()
         if segments is not None:
             try:
                 client.upload_segments(item.id, segments)
@@ -826,7 +831,9 @@ def _hand_over(
                 # (an empty set too: left in progress, the steps would be
                 # skipped with the title's failure, and never retried)
                 refused = True
-                _fail_steps(client, item.id, tuple(held), e)
+                status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
+                _fail_steps(client, item.id, tuple(held),
+                            f"http {status}" if status else type(e).__name__)
                 raise
             segments = None  # taken: not written again
         for step in list(held):
@@ -839,14 +846,12 @@ def _hand_over(
 
 
 def _fail_steps(
-    client: KatalogClient, item_id: str, steps: tuple[str, ...], error: Exception,
+    client: KatalogClient, item_id: str, steps: tuple[str, ...], why: str,
 ) -> None:
-    """The segments of a pass are not stored: the steps that found them are
-    failed, not done, so the catalog retries them. Raises Unavailable until
-    it has taken each report: the pass's segments are then sent again with
+    """The segments of a pass are not stored, for `why`: the steps that found
+    them are failed, not done, so the catalog retries them. Raises Unavailable
+    until it has taken each report: segments refused are then sent again with
     the next try, and are stored after all or refused and reported again."""
-    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
-    why = f"http {status}" if status else type(error).__name__
     for step in steps:
         try:
             client.mark_step_failed(item_id, step, f"segments not stored: {why}")

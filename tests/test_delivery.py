@@ -1051,6 +1051,34 @@ def test_no_step_is_said_to_be_in_progress_once_it_is_reported_failed(
             if step == "tidb"] == ["in_progress", "failed", "done"]
 
 
+def test_a_step_whose_segments_are_not_written_is_waited_with_until_reported_failed(
+    loop: Loop,
+) -> None:
+    # tidb can't find its intro again, so blackframe's credits are not
+    # written; the catalog does not take the report of that at once.
+    loop.catalog.steps = {**STORED, "blackframe": "pending"}
+    loop.found.found["tidb"] = []
+
+    def refuse_the_failure() -> None:
+        loop.catalog.away = {"step": 503}
+        loop.catalog.first = {"step": 2}  # blackframe's start, silence's
+
+    refuse_the_failure()
+    broker = loop.broker()
+    held: list[list[int]] = []
+
+    def change(waits: int) -> None:
+        held.append(broker.committed())
+        if waits == 2:
+            loop.catalog.away = {}
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert held == [[]] * 2
+    assert loop.catalog.steps["blackframe"] == "failed"
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
 def test_a_refused_write_of_an_empty_set_fails_the_steps_that_found_segments(
     loop: Loop,
 ) -> None:

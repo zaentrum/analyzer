@@ -870,7 +870,9 @@ joining or leaving) waits until every busy replica has finished its item.
   otherwise runs the `done` steps' detectors again, their steps
   untouched, so that it writes the whole set. If one of them can't find
   its segments again (an error, or tidb answering an outage with
-  nothing), the set is left as it is.
+  nothing), the set is left as it is, and the steps of the pass that found
+  segments are reported `failed` (`segments not stored: …`), so the catalog
+  retries them.
 - The `chapter` step writes the chapters before it says it is done or
   skipped, and fails when the header can't be read (see
   [Chapters](#chapters)). A pass that skips a finished `chapter` step
@@ -879,9 +881,9 @@ joining or leaving) waits until every busy replica has finished its item.
   header read now, else of the chapters the catalog keeps (`GET
   /api/chapters/items/{id}`), else none: the segments the other steps
   found are written all the same.
-- What the `chapter` step found alone (a retry of it) leaves the segments
-  as they are: it is no reason to run the `done` detectors again, each a
-  decode of the whole file.
+- So too where the `chapter` step alone found segments (a retry of it): the
+  `done` detectors run again for their share, each a decode of the whole
+  file, and the set is written. A header that marks no segment runs none.
 - A `chromaprint` step waiting for a run that the pass can't make (no
   sibling episodes now, or the catalog refuses to list them) is answered
   `skipped` or `failed` rather than left waiting.
