@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from structlog.testing import capture_logs
 
@@ -221,4 +222,39 @@ def test_a_stray_cue_does_not_lengthen_the_title(stray_cue: str) -> None:
     assert length.probe(stray_cue) == pytest.approx(600_000, abs=2_000)
     assert chromaprint._file_duration(stray_cue) == pytest.approx(600, abs=2)
     assert _marks(stray_cue, 600_000) == [("credits", 525_000, 560_000)]
+
+
+# ------------------------------------------------------------- several episodes
+@pytest.mark.parametrize(("file_ms", "type_", "end_ms"), [
+    pytest.param(2_640_000, "episode", 1_320_000, id="two episodes"),
+    pytest.param(1_980_000, "episode", 1_320_000, id="one and a half times the runtime"),
+    pytest.param(1_979_000, "episode", 1_979_000, id="one long episode"),
+    pytest.param(2_640_000, "movie", 2_640_000, id="a long cut of a movie"),
+])
+def test_an_open_end_in_a_file_of_several_episodes_closes_at_the_catalogs_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, file_ms: int, type_: str, end_ms: int,
+) -> None:
+    # the community's times are one episode's: its credits' open end must not
+    # run over the episodes after it
+    def header(path: str, _catalog_ms: int | None) -> chapters.ChapterResult:
+        read = chapters.ChapterRead(path=path, ok=True, length_ms=file_ms)
+        return chapters.ChapterResult(segments=[], chapters=[], read=read)
+
+    def community(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"credits": [{"start_ms": 1_260_000, "end_ms": None}]})
+
+    real = httpx.Client
+    monkeypatch.setattr(tidb.httpx, "Client", lambda **kwargs: real(
+        transport=httpx.MockTransport(community), **kwargs))
+    monkeypatch.setattr(chapters, "detect", header)
+    for module in (subtitles, blackframe, silence):
+        monkeypatch.setattr(module, "detect", lambda *_args, **_kwargs: [])
+    path = tmp_path / "double.mkv"
+    path.write_bytes(b"x")
+    item = ClaimedItem(id="i", type=type_, title="Clip", year=None, duration_ms=1_320_000,
+                       path=str(path), series_tmdb_id="1", movie_tmdb_id="1", season_number=1,
+                       episode_number=1)
+    [credits] = worker.analyze_one(item).segments
+    assert (credits["kind"], credits["startMs"], credits["endMs"]) == (
+        "credits", 1_260_000, end_ms)
 

@@ -777,6 +777,11 @@ zero, or more than a day); the log says so (`length.from_catalog`). A file of
 several episodes is one thing to play: its length is the whole file's. Below,
 "runtime" is this length.
 
+`tidb`'s times are of one episode. Where an episode's file is at least 1.5
+times its runtime in the catalog, it holds several, and `tidb` goes by the
+catalog's runtime: an open end of the first one's credits does not run over
+the episodes after it.
+
 ## One intro, one credits
 
 A title gets at most one segment of a kind (intro, recap, credits,

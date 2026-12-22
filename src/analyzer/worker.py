@@ -57,6 +57,10 @@ SUPPRESSED_KINDS = {
 
 log = structlog.get_logger(__name__)
 
+# A file at least this many times its episode's runtime in the catalog holds
+# several episodes: what knows one episode's times goes by that runtime.
+SEVERAL_EPISODES = 1.5
+
 # How often a pass that runs long says again that its step is in progress.
 # The catalog's reaper takes a step silent for longer than its timeout
 # (2 h for the analyzer's) for a dead run, and retries it — a second run
@@ -180,6 +184,14 @@ def analyze_one(
         item.duration_ms, item_id=item.id,
     )
 
+    # A file of several episodes is as long as all of them, but the community's
+    # times (tidb) are one episode's: for them the catalog's runtime stays the
+    # end, so an open end of the first one's credits does not run over the next.
+    episode_ms = duration_ms
+    if (item.type == "episode" and item.duration_ms and duration_ms
+            and duration_ms >= SEVERAL_EPISODES * item.duration_ms):
+        episode_ms = item.duration_ms
+
     def chapter_signal() -> list[dict]:
         if not chapter_result.ok:
             raise ChapterReadFailed(chapter_result.error or "the header could not be read")
@@ -213,7 +225,7 @@ def analyze_one(
                 tmdb_id=item.tmdb_id,
                 season=item.season_number,
                 episode=item.episode_number,
-                duration_ms=duration_ms,
+                duration_ms=episode_ms,
                 media_type="movie" if item.type == "movie" else "tv",
             ),
         ),
