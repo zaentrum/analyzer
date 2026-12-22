@@ -955,11 +955,16 @@ A message is committed once its work is in: the segments written and
   so the catalog retries it. A catalog whose step list says
   `takesUnstoredSteps` is told of them with the title's failure, in one report
   (`unstoredSteps`): a worker that restarts before it is taken finds them
-  unfinished, and runs them again. An older catalog is told of each step
-  first, and of the title after. So too, of a step whose start the catalog
-  missed, and of all of them where the step list keeps answering 500 past its
-  wait. A catalog that said it takes them and answers the report without them
-  (one rolled back meanwhile) has them reported after it. A step the catalog
+  unfinished, and runs them again. Where the report is refused for longer
+  than a step's timeout, the catalog takes the step for failed: a worker that
+  restarts then sends the event, the title's failure unrecorded, and the
+  catalog retries the step while it has attempts left. An older catalog is
+  told of each step first, and of the title after. So too, of a step whose
+  start the catalog missed, and of all of them where the step list keeps
+  answering 500 past its wait. A catalog that said it takes them and answers
+  the report without them (one rolled back meanwhile) has them reported after
+  it. A worker that restarts between that answer and those reports leaves
+  them `skipped`, and the catalog does not retry them. A step the catalog
   won't take its own report of (`segments.step_not_marked`) holds the message
   too: the segments are sent again with the next try.
 - The analysis is not run again for any of these: the worker keeps what is
