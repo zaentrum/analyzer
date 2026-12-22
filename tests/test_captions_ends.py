@@ -360,6 +360,20 @@ def test_a_packet_with_no_presentation_time_is_timed_by_its_decoding_time(
     assert (r.ok, r.captions, r.error) == (True, False, None)
 
 
+def test_the_latest_packet_listed_ends_a_stream_not_the_one_listed_last(
+    fake_ffprobe, original
+) -> None:
+    # B pictures: listed as decoded, after a picture that is shown after them
+    times = (599.80, 599.96, 599.88, 599.84, 599.92)
+    end = "".join(f"{t:.6f},{t:.6f},0.040000\n" for t in times)
+    listed = "".join(f"video,0,{t:.6f},{t:.6f},0.040000\n" for t in times)
+    listed += lines(("audio", 1, 605.2), ("audio", 1, 604.2))
+    ff = fake_ffprobe(video=video()).answers(end, call=3).answers(listed, call=4)
+    r = read(ff, original)
+    assert (r.ok, r.captions, r.error) == (True, False, None)
+    assert r.span == {"start": 0.0, "end": PICTURE}
+
+
 @pytest.mark.parametrize(("said", "transient"), [
     ("[matroska,webm @ 0x1] 0x00 at pos 9 (0x9) invalid as first byte of an EBML number\n", False),
     ("/x.mkv: Input/output error\n", True),
