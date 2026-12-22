@@ -288,15 +288,157 @@ def test_partial_pass_keeps_the_segments_when_a_done_pass_cant_find_them_again(
     broker = run(monkeypatch, catalog, [event()])
     assert "blackframe" in found.calls
     assert catalog.segment_writes() == []
-    # what blackframe found is not stored: it is not done, and is retried
-    assert catalog.step_writes("blackframe")[-1] == ("blackframe", "failed")
-    [error] = [body["error"] for _m, path, body in catalog.writes
-               if path.endswith("/steps/blackframe") and body["status"] == "failed"]
-    assert error == "segments not stored: a finished step's could not be found again"
+    # what blackframe found is not stored: nothing is said of it, and in
+    # progress the catalog's reaper retries it at its own spacing
+    assert catalog.step_writes("blackframe") == [("blackframe", "in_progress")]
     # silence found nothing: answered as ever; and the title goes on
     assert catalog.step_writes("silence")[-1] == ("silence", "skipped")
     assert [t for t, _e in broker.produced] == ["stube.catalog.item.analyzed"]
+    assert broker.committed == [0]
     assert not any(path.endswith("/fail") for _m, path, _b in catalog.writes)
+
+
+CREDITS_CHAPTER = {"title": "End Credits", "startMs": 2_550_000, "endMs": 2_600_000, "ordinal": 2}
+
+
+def marked_credits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The header marks the end credits: the chapter step finds a segment."""
+    monkeypatch.setattr(chapters, "detect", lambda *_a, **_k: chapters.ChapterResult(
+        segments=chapters.segments_of([CREDITS_CHAPTER]), chapters=[CREDITS_CHAPTER]))
+
+
+def test_the_chapter_step_is_done_though_its_segments_wait_for_the_others(
+    monkeypatch, media,
+) -> None:
+    # tidb answers nothing: the set stays. The chapters are stored, so the
+    # chapter step is done; blackframe, which found segments, is left.
+    catalog = Catalog(media, {**DONE, "chapter": "failed", "blackframe": "failed"})
+    Detectors(monkeypatch, tidb=[])
+    marked_credits(monkeypatch)
+    run(monkeypatch, catalog, [retry()])
+    assert catalog.segment_writes() == []
+    assert catalog.step_writes("chapter") == [("chapter", "in_progress"), ("chapter", "done")]
+    assert catalog.step_writes("blackframe") == [("blackframe", "in_progress")]
+    assert (catalog.steps["chapter"], catalog.steps["blackframe"]) == ("done", "in_progress")
+
+
+def test_the_steps_left_in_progress_are_written_by_their_retry(monkeypatch, media) -> None:
+    # As the reaper and the catalog's sweep do it later: failed, then waiting.
+    catalog = Catalog(media, {**DONE, "blackframe": "failed"})
+    found = Detectors(monkeypatch, tidb=[])
+    run(monkeypatch, catalog, [retry()])
+    assert catalog.steps["blackframe"] == "in_progress"
+    catalog.steps["blackframe"] = "pending"
+    found.found["tidb"] = [INTRO]
+    run(monkeypatch, catalog, [retry()])
+    [segments] = catalog.segment_writes()
+    assert sorted(s["source"] for s in segments) == ["blackframe", "subtitle", "tidb"]
+    assert catalog.steps["blackframe"] == "done"
+
+
+@pytest.mark.parametrize("siblings", [False, "error"], ids=["none", "refused"])
+def test_a_done_chromaprint_that_cant_run_keeps_the_segments(
+    monkeypatch, media, siblings,
+) -> None:
+    # The intro is chromaprint's alone, and it has no sibling to compare with
+    # now: the set is not written without it.
+    catalog = Catalog(media, {**DONE, "chromaprint": "done", "blackframe": "in_progress"},
+                      siblings=siblings)
+    Detectors(monkeypatch, tidb=[])
+    run(monkeypatch, catalog, [event()])
+    assert catalog.segment_writes() == []
+    assert catalog.step_writes("blackframe") == [("blackframe", "in_progress")]
+    assert catalog.step_writes("chromaprint") == []
+
+
+def test_a_chapter_retry_keeps_the_segments_of_a_chromaprint_that_cant_run(
+    monkeypatch, media,
+) -> None:
+    catalog = Catalog(media, {**DONE, "chapter": "failed", "chromaprint": "done"})
+    Detectors(monkeypatch)
+    marked_credits(monkeypatch)
+    run(monkeypatch, catalog, [retry()])
+    assert catalog.segment_writes() == []
+    assert (catalog.steps["chapter"], catalog.steps["chromaprint"]) == ("done", "done")
+
+
+# ------------------------------------------------- set waiting while analyzed
+ANALYSIS = ("tidb", "chapter", "subtitle", "blackframe", "silence")
+
+
+def set_waiting(catalog: Catalog) -> None:
+    """As a series reset or another file does: every analysis step waits."""
+    catalog.steps.update(dict.fromkeys(ANALYSIS, "pending"))
+
+
+@pytest.mark.parametrize(("second", "rerun"), [
+    (retry(), ["tidb", "subtitle", "blackframe"]),  # a series reset's trigger
+    (event(status="reencode", source="reencode"),  # a replaced file's
+     ["tidb", "subtitle", "blackframe", "silence"]),
+], ids=["series-reset", "replaced-file"])
+def test_steps_set_waiting_during_the_last_pass_stay_waiting(
+    monkeypatch, media, second: dict, rerun: list[str],
+) -> None:
+    catalog = Catalog(media, {})
+    found = Detectors(monkeypatch)
+
+    def during_silence(*_args: object) -> list[dict]:
+        monkeypatch.setattr(silence, "detect", lambda *_a: found.calls.append("silence") or [])
+        set_waiting(catalog)
+        return []
+
+    monkeypatch.setattr(silence, "detect", during_silence)
+    broker = run(monkeypatch, catalog, [event()])
+    # nothing of the old pass is written, and nothing is said done
+    assert catalog.segment_writes() == []
+    assert [catalog.steps[s] for s in ("tidb", "chapter", "subtitle", "blackframe")] == [
+        "pending"] * 4
+    assert broker.committed == [0]
+    found.calls.clear()
+    run(monkeypatch, catalog, [second])
+    assert found.calls == rerun
+    assert len(catalog.segment_writes()) == 1
+    assert {catalog.steps[s] for s in ANALYSIS} == {"done", "skipped"}
+
+
+def test_no_beat_takes_back_a_step_set_waiting(monkeypatch, media) -> None:
+    monkeypatch.setenv("STEP_HEARTBEAT_SECONDS", "0.05")
+    catalog = Catalog(media, {})
+    Detectors(monkeypatch)
+    after: dict[str, str] = {}
+
+    def during_blackframe(*_args: object) -> list[dict]:
+        set_waiting(catalog)
+        time.sleep(1.0)  # beats are due, of blackframe and of the steps held
+        after.update(catalog.steps)
+        return [dict(CREDITS)]
+
+    monkeypatch.setattr(blackframe, "detect", during_blackframe)
+    run(monkeypatch, catalog, [event()])
+    assert [after[s] for s in ("tidb", "subtitle", "blackframe")] == ["pending"] * 3
+    assert [catalog.steps[s] for s in ("tidb", "subtitle", "blackframe")] == ["pending"] * 3
+    assert catalog.segment_writes() == []
+
+
+def test_a_failed_step_its_retry_claimed_is_no_reset(monkeypatch, media) -> None:
+    # blackframe fails, and the catalog's sweep claims its retry while the pass
+    # still runs: what the others found is written all the same.
+    catalog = Catalog(media, {})
+    Detectors(monkeypatch)
+
+    def crash(*_args: object) -> list[dict]:
+        raise RuntimeError("ffmpeg died")
+
+    def claimed(*_args: object) -> list[dict]:
+        catalog.steps["blackframe"] = "pending"
+        return []
+
+    monkeypatch.setattr(blackframe, "detect", crash)
+    monkeypatch.setattr(silence, "detect", claimed)
+    run(monkeypatch, catalog, [event()])
+    [segments] = catalog.segment_writes()
+    assert sorted(s["source"] for s in segments) == ["subtitle", "tidb"]
+    assert (catalog.steps["tidb"], catalog.steps["subtitle"]) == ("done", "done")
 
 
 # ----------------------------------------------- chromaprint waiting to run

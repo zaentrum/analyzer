@@ -27,7 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -100,30 +100,67 @@ def _heartbeat_seconds() -> float:
     return every if every > 0 else HEARTBEAT_SECONDS
 
 
-def _beat(client: KatalogClient, item_id: str, step: str) -> None:
-    """Report `step` in progress again. Best-effort (upsert_step swallows
-    errors)."""
-    client.upsert_step(item_id, step, "in_progress")
-    log.info("pipeline.heartbeat", pipeline=step, item_id=item_id)
+class PassSteps:
+    """What a pass has of its item's steps. `held` found segments, each with
+    the details of its end, and are not done yet. `known` are those whose word
+    the catalog has, in progress or finished: none of them reads `pending`
+    unless the catalog set it waiting again (a series reset, another file),
+    and then what the pass found is not of the title as it is."""
+
+    def __init__(self, client: KatalogClient | None, item_id: str) -> None:
+        self.client = client
+        self.item_id = item_id
+        self.held: dict[str, str | None] = {}
+        self.known: set[str] = set()
+        self._reset = False
+
+    def set_waiting(self) -> bool:
+        """Whether the catalog has set a known step waiting again; once it
+        has, so it stays. Raises Unavailable while the catalog cannot say; a
+        step list it refuses tells nothing."""
+        if not self._reset and self.client is not None:
+            known = list(self.known)  # before the read: each was taken by then
+            if not known:
+                return False
+            try:
+                now = self.client.get_steps(self.item_id)
+            except httpx.HTTPStatusError:
+                return False
+            again = sorted(step for step in known if now.get(step) == "pending")
+            if again:
+                self._reset = True
+                log.warning("analyze.steps_set_waiting", item_id=self.item_id, steps=again)
+        return self._reset
+
+    def beat(self, steps: Iterable[str]) -> None:
+        """Report `steps` in progress again, unless that would take back a
+        step set waiting. Best-effort: nothing while the catalog cannot say."""
+        try:
+            if self.set_waiting():
+                return
+        except Unavailable as e:
+            log.warning("pipeline.heartbeat_skipped", item_id=self.item_id, reason=e.reason)
+            return
+        for step in list(steps):
+            self.client.upsert_step(self.item_id, step, "in_progress")
+            log.info("pipeline.heartbeat", pipeline=step, item_id=self.item_id)
 
 
 @contextmanager
-def _heartbeat(
-    client: KatalogClient | None, item_id: str, steps: Iterable[str], every: float,
-) -> Iterator[None]:
+def _heartbeat(of: PassSteps, steps: Iterable[str], every: float) -> Iterator[None]:
     """While the body runs, report each of `steps` (as they are at that
     time: the body may add to them) in progress again every `every` seconds.
     The beat has stopped, its last report landed, when the body is left —
     before the caller writes a step's end, which no beat can follow."""
-    if client is None:
+    if of.client is None:
         yield
         return
     stop = threading.Event()
 
     def beat() -> None:
         while not stop.wait(every):
-            for step in list(steps):
-                _beat(client, item_id, step)
+            if steps:
+                of.beat(steps)
 
     thread = threading.Thread(target=beat, name="heartbeat", daemon=True)
     thread.start()
@@ -140,13 +177,12 @@ class AnalyzeResult:
     pass's chapter step read. `segments` is None when the pass leaves the
     catalog's segments as they are (see `_fuse`); `chapters` is None when
     its chapter step did not run (finished before), or could not read the
-    header: the catalog's chapters stay as they are. `held` are the steps
-    this pass ran that found segments, each with the details of its end: the
-    pass leaves them in progress, and they are done once the segments are
-    stored (_hand_over)."""
+    header: the catalog's chapters stay as they are. `steps` holds those this
+    pass ran that found segments: the pass leaves them in progress, and they
+    are done once the segments are stored (_hand_over). None: no pass."""
     segments: list[dict] | None
     chapters: list[dict] | None
-    held: dict[str, str | None] = field(default_factory=dict)
+    steps: PassSteps | None = None
 
 
 class ChapterReadFailed(RuntimeError):
@@ -159,7 +195,7 @@ def analyze_one(
     client: KatalogClient | None = None,
     *,
     short_circuit: frozenset[str] | None = None,
-    held: dict[str, str | None] | None = None,
+    steps: PassSteps | None = None,
 ) -> AnalyzeResult:
     """Run every per-file pipeline against `item.path` and return both
     the fused skippable-segments list (TIDB vocabulary) and the raw
@@ -304,10 +340,18 @@ def analyze_one(
     # The chapters this pass's chapter step read (and wrote, with a client):
     # None while it has not, or could not read the header.
     chapters_read: list[dict] | None = None
-    held = {} if held is None else held
+    steps = PassSteps(client, item.id) if steps is None else steps
+    # A done chromaprint this pass can't make (no sibling episodes listed now,
+    # or the list refused) can't find its segments again: the set is not
+    # written without them (_fuse).
+    if (pre_existing_status.get("chromaprint") == "done"
+            and all(name != "chromaprint" for name, _ in pipelines)):
+        kept.append(("chromaprint", lambda: []))
+        steps.known.add("chromaprint")
     for name, run in pipelines:
         prior = pre_existing_status.get(name)
         if prior in short_circuit:
+            steps.known.add(name)
             log.info(
                 "pipeline.short_circuit",
                 pipeline=name,
@@ -321,11 +365,11 @@ def analyze_one(
         # skipped after, and in_progress again every beat_every while the
         # run lasts (so the reaper never takes it for dead). Cheap network
         # calls; the worker's main hot path is ffmpeg, not these PUTs.
-        if client is not None:
-            client.upsert_step(item.id, name, "in_progress")
+        if client is not None and client.upsert_step(item.id, name, "in_progress"):
+            steps.known.add(name)
         try:
             t0 = time.monotonic()
-            with _heartbeat(client, item.id, (name,), beat_every):
+            with _heartbeat(steps, (name,), beat_every):
                 sig = run()
                 if name == "chapter":
                     # The chapters first, then the step: a done or skipped
@@ -362,7 +406,7 @@ def analyze_one(
                 if sig:
                     # Not done while what it found is not stored: a restart
                     # in between must run the step again.
-                    held[name] = details
+                    steps.held[name] = details
                 else:
                     client.upsert_step(item.id, name, step_status, details=details)
         except Exception as e:
@@ -373,6 +417,7 @@ def analyze_one(
                     # the catalog counts the failed read (055): a title
                     # whose reads fail again and again is settled
                     client.report_chapters_failed(item.id, chapter_result.report(item.path))
+                steps.known.discard(name)  # its retry's claim sets it pending
                 client.upsert_step(item.id, name, "failed", error=str(e)[:300])
     fused = _fuse(item, signals, kept, duration_ms)
 
@@ -383,7 +428,7 @@ def analyze_one(
     if client is not None:
         _maybe_extract_keyframe(item, fused or [], client, duration_ms)
 
-    return AnalyzeResult(segments=fused, chapters=chapters_read, held=held)
+    return AnalyzeResult(segments=fused, chapters=chapters_read, steps=steps)
 
 
 def _chapter_details(result: chapters.ChapterResult) -> str:
@@ -532,9 +577,9 @@ def _process_item(
     passes that aren't finished."""
     # The steps that found segments are in progress until those are stored:
     # they beat while the passes after them, and what follows, run.
-    held: dict[str, str | None] = {}
-    with _heartbeat(client, item.id, held, _heartbeat_seconds()):
-        result = analyze_one(item, client=client, held=held,
+    steps = PassSteps(client, item.id)
+    with _heartbeat(steps, steps.held, _heartbeat_seconds()):
+        result = analyze_one(item, client=client, steps=steps,
                              short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
     # (the chapters were written by their step, before it said so; a pass
     # that did not run the step, or could not read the header, leaves the
@@ -796,7 +841,9 @@ def _hand_over(
     that found them, then send the analyzed event (keyed by itemId) until the
     broker has taken it. The offset is committed only after that, so the next
     stage has the event before we forget we processed this item. While the
-    catalog cannot take the segments, their steps beat as running ones do."""
+    catalog cannot take the segments, their steps beat as running ones do.
+    Steps the catalog has set waiting again meanwhile get no report, and the
+    pass's segments are not written: they are not of the title as it is."""
     event = kafka.build_event(
         item.id,
         step=produce_step,
@@ -805,37 +852,49 @@ def _hand_over(
         source="analyzer",
     )
     segments = result.segments
-    held = dict(result.held)
+    steps = result.steps
+    held = dict(steps.held) if steps is not None else {}
     beat_every = _heartbeat_seconds()
     beaten = time.monotonic()
     refused = False  # no beat after it: it would take a failed step back
 
+    def drop_if_set_waiting() -> None:
+        nonlocal segments
+        if held and steps.set_waiting():
+            held.clear()
+            segments = None
+
     def hand_over(producer: Producer) -> Callable[[], None]:
         nonlocal segments, beaten, refused
-        if result.segments is None and held:
+        drop_if_set_waiting()
+        if result.segments is None:
             # The catalog's set stays as it is (_fuse): what these steps
-            # found is not in it.
-            _fail_steps(client, item.id, tuple(held),
-                        "a finished step's could not be found again")
-            held.clear()
+            # found is not in it. Nothing is said of them: in progress, the
+            # catalog's reaper retries them at its own spacing, which an
+            # outside source that answers nothing may need. The chapter
+            # step's chapters are stored: it is done.
+            for step in [step for step in held if step != "chapter"]:
+                del held[step]
         if segments is not None:
             try:
                 client.upload_segments(item.id, segments)
             except Unavailable:
                 if not refused and time.monotonic() - beaten >= beat_every:
-                    for step in held:
-                        _beat(client, item.id, step)
+                    steps.beat(held)
                     beaten = time.monotonic()
                 raise
             except Exception as e:
                 # (an empty set too: left in progress, the steps would be
                 # skipped with the title's failure, and never retried)
                 refused = True
+                if steps is not None:
+                    steps.known.difference_update(held)  # failed, and claimed
                 status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
                 _fail_steps(client, item.id, tuple(held),
                             f"http {status}" if status else type(e).__name__)
                 raise
             segments = None  # taken: not written again
+            drop_if_set_waiting()  # before the done reports
         for step in list(held):
             client.mark_step_done(item.id, step, held[step])
             del held[step]  # reported: not reported again
@@ -848,10 +907,10 @@ def _hand_over(
 def _fail_steps(
     client: KatalogClient, item_id: str, steps: tuple[str, ...], why: str,
 ) -> None:
-    """The segments of a pass are not stored, for `why`: the steps that found
+    """The catalog refused a pass's segments, for `why`: the steps that found
     them are failed, not done, so the catalog retries them. Raises Unavailable
-    until it has taken each report: segments refused are then sent again with
-    the next try, and are stored after all or refused and reported again."""
+    until it has taken each report: the segments are then sent again with the
+    next try, and are stored after all or refused and reported again."""
     for step in steps:
         try:
             client.mark_step_failed(item_id, step, f"segments not stored: {why}")

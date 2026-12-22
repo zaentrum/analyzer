@@ -731,8 +731,9 @@ class KatalogClient:
         *,
         error: str | None = None,
         details: str | None = None,
-    ) -> None:
-        """Upsert one processing-step row on the katalog side.
+    ) -> bool:
+        """Upsert one processing-step row on the katalog side, and say whether
+        the catalog took it.
 
         Best-effort: failures are logged and swallowed so a flaky step
         bookkeeping call doesn't crash the worker mid-analysis. The
@@ -759,8 +760,11 @@ class KatalogClient:
                     http=resp.status_code,
                     body=resp.text[:300],
                 )
+                return False
         except Exception as e:
             log.warning("step.upsert_exception", item_id=item_id, step=step, error=str(e)[:200])
+            return False
+        return True
 
     def mark_step_done(self, item_id: str, step: str, details: str | None = None) -> None:
         """Report done a step that found segments, once they are stored. Raises

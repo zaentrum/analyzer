@@ -1051,32 +1051,75 @@ def test_no_step_is_said_to_be_in_progress_once_it_is_reported_failed(
             if step == "tidb"] == ["in_progress", "failed", "done"]
 
 
-def test_a_step_whose_segments_are_not_written_is_waited_with_until_reported_failed(
-    loop: Loop,
-) -> None:
-    # tidb can't find its intro again, so blackframe's credits are not
-    # written; the catalog does not take the report of that at once.
-    loop.catalog.steps = {**STORED, "blackframe": "pending"}
-    loop.found.found["tidb"] = []
+ALL_WAITING = dict.fromkeys(STORED, "pending")
 
-    def refuse_the_failure() -> None:
-        loop.catalog.away = {"step": 503}
-        loop.catalog.first = {"step": 2}  # blackframe's start, silence's
 
-    refuse_the_failure()
+def test_steps_set_waiting_while_the_write_waits_are_left_so(loop: Loop) -> None:
+    # The catalog takes no segments; meanwhile the title is given another
+    # file, say: the marks of the old one are not written after it.
+    loop.catalog.away = {"segments": 503}
     broker = loop.broker()
-    held: list[list[int]] = []
 
     def change(waits: int) -> None:
-        held.append(broker.committed())
         if waits == 2:
+            loop.catalog.steps.update(ALL_WAITING)
             loop.catalog.away = {}
 
     broker.stop.on_wait = change
     loop.run(broker)
-    assert held == [[]] * 2
-    assert loop.catalog.steps["blackframe"] == "failed"
+    assert loop.catalog.segment_writes() == []
+    assert loop.catalog.steps == ALL_WAITING
     assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_steps_set_waiting_as_the_segments_are_written_are_not_said_done(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    write = KatalogClient.upload_segments
+
+    def write_then_reset(client: KatalogClient, item_id: str, segments: list[dict]) -> None:
+        write(client, item_id, segments)
+        loop.catalog.steps.update(ALL_WAITING)
+
+    monkeypatch.setattr(KatalogClient, "upload_segments", write_then_reset)
+    broker = loop.broker()
+    loop.run(broker)
+    assert len(loop.catalog.segment_writes()) == 1
+    assert loop.catalog.steps == ALL_WAITING
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_step_whose_start_the_catalog_missed_is_not_taken_for_reset(loop: Loop) -> None:
+    # tidb's in_progress is refused: it reads pending, as it was.
+    loop.catalog.steps = {"tidb": "pending"}
+
+    def once() -> httpx.Response:
+        del loop.catalog.away["step"]
+        return httpx.Response(500, text="not now")
+
+    loop.catalog.away = {"step": once}
+    loop.run(loop.broker())
+    assert len(loop.catalog.segment_writes()) == 1
+    assert loop.catalog.steps == STORED
+
+
+def test_a_failed_report_its_retry_claimed_does_not_end_the_failure(loop: Loop) -> None:
+    # The write is refused and tidb reported failed; the next report is not
+    # taken, and meanwhile the catalog claims tidb's retry. No reset: the
+    # title fails all the same.
+    loop.catalog.away = {"segments": 400, "step": 503}
+    loop.catalog.first = {"step": PASS_REPORTS + 1}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == 1:
+            loop.catalog.steps["tidb"] = "pending"
+            loop.catalog.away = {"segments": 400}
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert {loop.catalog.steps[step] for step in FINDERS} == {"failed"}
+    assert failed_titles(loop.catalog) == [ITEM]
 
 
 def test_a_refused_write_of_an_empty_set_fails_the_steps_that_found_segments(
