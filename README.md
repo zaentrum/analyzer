@@ -896,6 +896,14 @@ joining or leaving) waits until every busy replica has finished its item.
 A message is committed once its work is in: the segments written and
 `analyzed` taken by the broker, or the failure recorded by the catalog.
 
+- A step that found segments is reported `done` only once they are stored,
+  and is `in_progress` until then; a step that found nothing is answered when
+  it ends. The catalog replaces an item's whole set, so the segments of all
+  steps go in one write, and the `done` reports follow it. A worker that
+  restarts in between finds such a step unfinished and runs it again. A
+  `done` report a catalog that is away does not take holds the message, as
+  below; one it refuses is logged (`step.upsert_failed`), and the step is
+  left to the catalog's reaper.
 - The delivery report of each send is read (`message.timeout.ms` 30 s). A
   failed send is made again after 1, 2, 4, 8, 16 and then every 30 s, for
   5 minutes. After that the message is left uncommitted and read again,
@@ -905,7 +913,8 @@ A message is committed once its work is in: the segments written and
   step list that can't be read) is no "nothing to do": one log line
   (`consumer.catalog_unavailable`), the message left uncommitted, 30 s,
   and it is read again, for as long as it takes. So for the item, its
-  steps, its siblings, the segment write and the failure report.
+  steps, its siblings, the segment write, the `done` reports after it and
+  the failure report.
 - So too a catalog that takes nothing from the worker, or not now: 401,
   403, 408, 429. None of these is of one title, so no title fails for it,
   and a step list refused so is not an empty one.
@@ -931,8 +940,9 @@ A message is committed once its work is in: the segments written and
   too: the segments are sent again with the next try.
 - The analysis is not run again for any of these: the worker keeps what is
   left to do, by the message's partition, offset and value, and does only
-  that. It keeps it in memory: a worker that restarted and finds the steps
-  terminal sends the event.
+  that. It keeps it in memory: a worker that restarted runs the steps left
+  unfinished again, and where all are terminal sends the event. A title's
+  failure the catalog had not recorded by then is not reported again.
 - A stop ends the waiting. The send in flight has 3 s for its report.
 
 Step and chapter writes made during the analysis are not repeated: a step

@@ -11,6 +11,8 @@ item id.
 
 Idempotency: offsets are committed only AFTER the item is fully processed
 AND the broker has taken the next event, so a crash mid-work reprocesses.
+A step that found segments is reported done only once they are stored, so
+one that crashed in between runs again.
 While the broker refuses, or the catalog can't be reached, the message
 stays uncommitted and comes again; what is done already isn't done again.
 Rework is safe because the katalog (item_id, step) unique index + the
@@ -25,7 +27,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
@@ -131,12 +133,13 @@ class AnalyzeResult:
     pass's chapter step read. `segments` is None when the pass leaves the
     catalog's segments as they are (see `_fuse`); `chapters` is None when
     its chapter step did not run (finished before), or could not read the
-    header: the catalog's chapters stay as they are. `found_by` names the
-    steps this pass ran that found segments: they are finished only once
-    the segments are stored."""
+    header: the catalog's chapters stay as they are. `held` are the steps
+    this pass ran that found segments, each with the details of its end: the
+    pass leaves them in progress, and they are done once the segments are
+    stored (_hand_over)."""
     segments: list[dict] | None
     chapters: list[dict] | None
-    found_by: tuple[str, ...] = ()
+    held: dict[str, str | None] = field(default_factory=dict)
 
 
 class ChapterReadFailed(RuntimeError):
@@ -293,6 +296,7 @@ def analyze_one(
     # The chapters this pass's chapter step read (and wrote, with a client):
     # None while it has not, or could not read the header.
     chapters_read: list[dict] | None = None
+    held: dict[str, str | None] = {}
     for name, run in pipelines:
         prior = pre_existing_status.get(name)
         if prior in short_circuit:
@@ -347,7 +351,12 @@ def analyze_one(
                     details = _chapter_details(chapter_result)
                 else:
                     step_status = "done" if sig else "skipped"
-                client.upsert_step(item.id, name, step_status, details=details)
+                if sig:
+                    # Not done while what it found is not stored: a restart
+                    # in between must run the step again.
+                    held[name] = details
+                else:
+                    client.upsert_step(item.id, name, step_status, details=details)
         except Exception as e:
             log.exception("pipeline.failed", pipeline=name, item_id=item.id, error=str(e)[:300])
             signals.append((name, []))
@@ -366,8 +375,7 @@ def analyze_one(
     if client is not None:
         _maybe_extract_keyframe(item, fused or [], client, duration_ms)
 
-    return AnalyzeResult(segments=fused, chapters=chapters_read,
-                         found_by=tuple(name for name, sig in signals if sig))
+    return AnalyzeResult(segments=fused, chapters=chapters_read, held=held)
 
 
 def _chapter_details(result: chapters.ChapterResult) -> str:
@@ -773,10 +781,10 @@ def _hand_over(
     stop: threading.Event,
     then: Callable[[], None],
 ) -> Owed:
-    """What a pass leaves to do: write its segments, then send the analyzed
-    event (keyed by itemId) until the broker has taken it. The offset is
-    committed only after that, so the next stage has the event before we
-    forget we processed this item."""
+    """What a pass leaves to do: write its segments, report done the steps
+    that found them, then send the analyzed event (keyed by itemId) until the
+    broker has taken it. The offset is committed only after that, so the next
+    stage has the event before we forget we processed this item."""
     event = kafka.build_event(
         item.id,
         step=produce_step,
@@ -785,6 +793,7 @@ def _hand_over(
         source="analyzer",
     )
     segments = result.segments
+    held = dict(result.held)
 
     def hand_over(producer: Producer) -> Callable[[], None]:
         nonlocal segments
@@ -794,10 +803,14 @@ def _hand_over(
             except Unavailable:
                 raise
             except Exception as e:
-                if segments:
-                    _fail_steps(client, item.id, result.found_by, e)
+                # (an empty set too: left in progress, the steps would be
+                # skipped with the title's failure, and never retried)
+                _fail_steps(client, item.id, tuple(held), e)
                 raise
             segments = None  # taken: not written again
+        for step in list(held):
+            client.mark_step_done(item.id, step, held[step])
+            del held[step]  # reported: not reported again
         kafka.produce_event(producer, produce_topic, event, stop)
         return then
 
@@ -808,7 +821,7 @@ def _fail_steps(
     client: KatalogClient, item_id: str, steps: tuple[str, ...], error: Exception,
 ) -> None:
     """The segments of a pass are not stored: the steps that found them are
-    not left finished, so the catalog retries them. Raises Unavailable until
+    failed, not done, so the catalog retries them. Raises Unavailable until
     it has taken each report: the pass's segments are then sent again with
     the next try, and are stored after all or refused and reported again."""
     status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None

@@ -762,10 +762,31 @@ class KatalogClient:
         except Exception as e:
             log.warning("step.upsert_exception", item_id=item_id, step=step, error=str(e)[:200])
 
+    def mark_step_done(self, item_id: str, step: str, details: str | None = None) -> None:
+        """Report done a step that found segments, once they are stored. Raises
+        Unavailable while the catalog cannot answer, so the message in hand is
+        not committed. An answer that refuses is logged, as upsert_step does:
+        the step stays in progress, and the catalog's reaper retries it."""
+        body = {"status": "done"}
+        if details is not None:
+            body["details"] = details
+        try:
+            resp = self._ask("PUT", f"/api/analyze/items/{item_id}/steps/{step}", json=body)
+        except httpx.HTTPStatusError as e:  # a server error waited with no longer
+            resp = e.response
+        if not resp.is_success:
+            log.warning(
+                "step.upsert_failed",
+                item_id=item_id,
+                step=step,
+                status="done",
+                http=resp.status_code,
+                body=resp.text[:300],
+            )
+
     def mark_step_failed(self, item_id: str, step: str, error: str) -> None:
-        """Report a step failed that was reported finished, as what it found
-        is not stored. The commit waits for this one (_record), unlike
-        upsert_step."""
+        """Report failed a step whose segments are not stored. The commit waits
+        for this one (_record), unlike upsert_step."""
         self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
                      {"status": "failed", "error": _sendable(error)[:500]})
 

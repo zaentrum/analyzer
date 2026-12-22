@@ -718,9 +718,9 @@ def test_segments_and_step_report_refused_leave_the_message_uncommitted(
 
 def test_segments_the_catalog_takes_after_all_leave_their_steps_done(loop: Loop) -> None:
     # Refused with the step report, then taken: the title is not failed. The
-    # first ten step writes are the passes' own.
+    # first seven step writes are the passes' own.
     loop.catalog.away = {"segments": 400, "step": 400}
-    loop.catalog.first = {"step": 10}
+    loop.catalog.first = {"step": PASS_REPORTS}
     broker = loop.broker()
     back_after(broker.stop, loop.catalog, 3)
     loop.run(broker)
@@ -855,6 +855,175 @@ def test_the_retry_of_a_title_whose_segments_were_not_stored_writes_them(loop: L
     assert {s["source"] for s in written} == {"tidb", "subtitle", "blackframe"}
     assert set(left(loop.catalog).values()) == {"done", "skipped"}
     assert again.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+# ----------------------------------------------- done once the segments are in
+# A pass of the fakes: tidb, subtitle and blackframe find segments, the chapter
+# step finds none (it has chapters), silence finds nothing.
+FINDERS = ["tidb", "subtitle", "blackframe"]
+STORED = {"tidb": "done", "subtitle": "done", "blackframe": "done",
+          "silence": "skipped", "chapter": "done"}
+NOT_YET = {**STORED, **{step: "in_progress" for step in FINDERS}}
+# The step reports of that pass before its segments are written.
+PASS_REPORTS = 7
+
+
+def reports(catalog: AwayCatalog) -> list[object]:
+    """The step reports and the segment writes, in the order the catalog took
+    them."""
+    return ["segments" if path.startswith("/api/segments/")
+            else (path.rsplit("/", 1)[1], body["status"])
+            for method, path, body in catalog.writes
+            if method == "PUT" and ("/steps/" in path or path.startswith("/api/segments/"))]
+
+
+def stop_at_the_first_wait(broker: Broker) -> None:
+    broker.stop.on_wait = lambda _n: broker.stop.set()
+
+
+def restarted(loop: Loop) -> Broker:
+    """Another life of the worker against a catalog that takes everything: the
+    message comes again, and nothing of what was left to do is remembered."""
+    loop.catalog.away = {}
+    again = loop.broker()
+    loop.run(again)
+    return again
+
+
+def assert_run_again_and_stored(loop: Loop, again: Broker) -> None:
+    [written] = loop.catalog.segment_writes()
+    assert {s["source"] for s in written} == set(FINDERS)
+    assert loop.catalog.steps == STORED
+    assert [loop.found.calls.count(step) for step in FINDERS] == [2, 2, 2]
+    assert again.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_step_that_found_segments_is_done_only_once_they_are_stored(loop: Loop) -> None:
+    loop.run(loop.broker())
+    assert reports(loop.catalog) == [
+        ("tidb", "in_progress"),
+        ("chapter", "in_progress"), ("chapter", "done"),  # no segments: at once
+        ("subtitle", "in_progress"),
+        ("blackframe", "in_progress"),
+        ("silence", "in_progress"), ("silence", "skipped"),  # nothing: at once
+        "segments",
+        ("tidb", "done"), ("subtitle", "done"), ("blackframe", "done"),
+    ]
+
+
+def test_the_chapter_step_is_done_after_its_segments_with_what_it_read(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opening = {"kind": "intro", "startMs": 0, "endMs": 30_000, "source": "chapter",
+               "confidence": 0.9, "label": "Intro"}
+    monkeypatch.setattr(chapters, "detect", lambda *_a, **_k: chapters.ChapterResult(
+        segments=[dict(opening)], chapters=[{"title": "Intro", "startMs": 0, "endMs": 30_000}]))
+    loop.run(loop.broker())
+    order = reports(loop.catalog)
+    assert order.index(("chapter", "done")) > order.index("segments")
+    [details] = [body.get("details") for _m, path, body in loop.catalog.writes
+                 if path.endswith("/steps/chapter") and body["status"] == "done"]
+    assert details == "chapters=1 found=1"
+
+
+@pytest.mark.parametrize("failure", [503, 403, httpx.ConnectError("refused")],
+                         ids=["503", "403", "refused"])
+def test_a_restart_before_the_segments_are_stored_runs_the_steps_again(
+    loop: Loop, failure: int | Exception,
+) -> None:
+    loop.catalog.away = {"segments": failure}
+    first = loop.broker()
+    stop_at_the_first_wait(first)
+    loop.run(first)
+    assert first.committed() == []
+    left_then = dict(loop.catalog.steps)
+    assert_run_again_and_stored(loop, restarted(loop))
+    assert left_then == NOT_YET
+
+
+def test_a_restart_before_a_refused_write_is_reported_runs_the_steps_again(loop: Loop) -> None:
+    # The segments are refused, and then the report that the steps which found
+    # them failed.
+    def refused() -> httpx.Response:
+        loop.catalog.away["step"] = 400
+        return httpx.Response(400, text="not this")
+
+    loop.catalog.away = {"segments": refused}
+    first = loop.broker()
+    stop_at_the_first_wait(first)
+    loop.run(first)
+    assert first.committed() == []
+    left_then = dict(loop.catalog.steps)
+    assert_run_again_and_stored(loop, restarted(loop))
+    assert left_then == NOT_YET
+
+
+@pytest.mark.parametrize("failure", [503, 401, 500], ids=["503", "401", "500"])
+def test_a_done_report_the_catalog_did_not_take_holds_the_message(
+    loop: Loop, failure: int,
+) -> None:
+    loop.catalog.away = {"step": failure}
+    loop.catalog.first = {"step": PASS_REPORTS}
+    broker = loop.broker()
+    held: list[tuple[list[int], dict]] = []
+
+    def change(waits: int) -> None:
+        held.append((broker.committed(), dict(loop.catalog.steps)))
+        if waits == 2:
+            loop.catalog.away = {}
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert held == [([], NOT_YET)] * 2
+    # only the reports are made again: no second analysis, no second write
+    assert loop.catalog.steps == STORED and loop.found.calls == PASS
+    assert len(loop.catalog.segment_writes()) == 1
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_restart_before_the_done_reports_runs_the_steps_again(loop: Loop) -> None:
+    loop.catalog.away = {"step": 503}
+    loop.catalog.first = {"step": PASS_REPORTS}
+    first = loop.broker()
+    stop_at_the_first_wait(first)
+    loop.run(first)
+    assert first.committed() == [] and first.sends == []
+    assert loop.catalog.steps == NOT_YET
+    again = restarted(loop)
+    assert loop.catalog.steps == STORED
+    assert len(loop.catalog.segment_writes()) == 2  # the same set, written again
+    assert loop.catalog.segment_writes()[0] == loop.catalog.segment_writes()[1]
+    assert again.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+@pytest.mark.parametrize(("status", "waits"), [(400, 0), (409, 0), (500, PATIENCE)])
+def test_a_done_report_the_catalog_refuses_does_not_fail_the_title(
+    loop: Loop, status: int, waits: int,
+) -> None:
+    # The segments are in. The step stays in progress: the catalog's reaper
+    # takes it for a dead run and retries it.
+    loop.catalog.away = {"step": status}
+    loop.catalog.first = {"step": PASS_REPORTS}
+    broker = loop.broker()
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * waits
+    assert loop.catalog.steps == NOT_YET and loop.catalog.failures() == []
+    assert [e["step"] for e in lines(logs, "step.upsert_failed")] == FINDERS
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_refused_write_of_an_empty_set_fails_the_steps_that_found_segments(
+    loop: Loop,
+) -> None:
+    # A movie keeps no recap: what the subtitles found is not among the set.
+    # The step is failed all the same, not left for the title's failure to skip.
+    detail = loop.catalog.detail
+    loop.catalog.detail = lambda item_id: {**detail(item_id), "type": "movie"}
+    loop.found.found.update(tidb=[], blackframe=[])
+    loop.catalog.away = {"segments": 400}
+    loop.run(loop.broker())
+    assert loop.catalog.steps["subtitle"] == "failed"
+    assert failed_titles(loop.catalog) == [ITEM]
 
 
 def test_a_step_that_cannot_be_reported_failed_is_waited_for(loop: Loop) -> None:
