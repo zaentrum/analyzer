@@ -11,7 +11,8 @@ Responsibility:
 
   Give a title at most one segment of a kind: the one of the source that
   is trusted most (SOURCE_PRIORITY), the longest of that source's, a black
-  window counted with its pauses (_ranked_length).
+  window counted with its pauses and the silence of quiet credits
+  (_ranked_length).
 
   Take a silence for what it is, a pause: alone it is no segment, however
   long. One at a boundary another pipeline found supports it, and moves it
@@ -155,7 +156,7 @@ def merge(signals: list[list[dict]], duration_ms: int | None = None) -> list[dic
         candidates.sort(
             key=lambda s: (
                 -SOURCE_PRIORITY.get(s["source"], 0),
-                -_ranked_length(s, silences),
+                -_ranked_length(s, silences, duration_ms),
             )
         )
         canonical.append(candidates[0])
@@ -197,6 +198,12 @@ def _overlap(a: dict, b: dict) -> bool:
     return a["kind"] == b["kind"] and a["startMs"] < b["endMs"] and b["startMs"] < a["endMs"]
 
 
+def _back_by(duration_ms: int) -> int:
+    """Before when the sound has to be back for a long silence to be a quiet
+    scene's (SOUND_BACK_SHARE), in ms."""
+    return int(duration_ms * SOUND_BACK_SHARE)
+
+
 def _dark_scene(seg: dict, silences: list[dict], duration_ms: int | None) -> bool:
     """Whether `seg` is a black window in a quiet scene (QUIET_SCENE_MS): a
     dark scene, or the dark of one, after which the film goes on. Black that
@@ -206,7 +213,7 @@ def _dark_scene(seg: dict, silences: list[dict], duration_ms: int | None) -> boo
     credits), and without a runtime none can be told to be one."""
     if seg["source"] != "blackframe" or duration_ms is None:
         return False
-    back_by = int(duration_ms * SOUND_BACK_SHARE)
+    back_by = _back_by(duration_ms)
     for quiet in silences:
         if (quiet["endMs"] - quiet["startMs"] > QUIET_SCENE_MS and quiet["endMs"] < back_by
                 and _overlap(seg, quiet)
@@ -224,14 +231,20 @@ def _pauses(seg: dict, silences: list[dict]) -> list[dict]:
             if p["endMs"] - p["startMs"] <= QUIET_SCENE_MS and _overlap(seg, p)]
 
 
-def _ranked_length(seg: dict, silences: list[dict]) -> int:
+def _ranked_length(seg: dict, silences: list[dict], duration_ms: int | None) -> int:
     """The length `seg` is ranked by among those of its source. A black
-    window counts from the first to the last moment it or a pause over it
-    covers: at a fade the picture can be back long before the sound, and a
-    short black later on isn't to win for that. Its boundaries stay."""
+    window counts from the first to the last moment it or a silence over it
+    covers: at a fade the picture can be back long before the sound, and
+    another black window isn't to win for that. The silences that count are
+    the pauses, and those that don't end before SOUND_BACK_SHARE of a known
+    runtime (quiet credits); a quiet scene's doesn't. Its boundaries
+    stay."""
     covering = [seg]
     if seg["source"] == "blackframe":
         covering += _pauses(seg, silences)
+        if duration_ms is not None:
+            back_by = _back_by(duration_ms)
+            covering += [s for s in silences if s["endMs"] >= back_by and _overlap(seg, s)]
     return max(s["endMs"] for s in covering) - min(s["startMs"] for s in covering)
 
 

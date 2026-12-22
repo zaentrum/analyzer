@@ -196,9 +196,25 @@ def test_a_short_black_later_on_does_not_beat_the_fade_with_its_pause(
     assert _credits([fade, later], [quiet], runtime_s) == [fade]
 
 
-def test_a_silence_of_more_than_30_s_does_not_count_for_the_ranking() -> None:
+@pytest.mark.parametrize("other", [
+    (8_390.0, 8_400.0),  # a longer black later on
+    (7_300.0, 7_310.0),  # a longer black well before
+])
+def test_a_long_silence_to_93_percent_or_later_counts_for_the_ranking(other: Window) -> None:
+    fade = (8_040.0, 8_043.5)
+    assert _credits([fade, other], [(8_040.0, 8_085.0)]) == [fade]
+
+
+def test_a_long_silence_in_the_middle_of_the_film_does_not_count_for_the_ranking() -> None:
+    # The black starts 12 s before the silence: no dark scene, so a candidate.
+    fade = (8_040.0, 8_060.0)
+    assert _credits([(7_000.0, 7_015.0), fade], [(7_012.0, 7_100.0)]) == [fade]
+
+
+def test_without_a_runtime_a_long_silence_does_not_count_for_the_ranking() -> None:
     longer = (8_390.0, 8_400.0)
-    assert _credits([(8_040.0, 8_043.5), longer], [(8_040.0, 8_085.0)]) == [longer]
+    assert _credits([(8_040.0, 8_043.5), longer], [(8_040.0, 8_085.0)],
+                    runtime_s=None) == [longer]
 
 
 @pytest.mark.parametrize(("pause", "found"), [

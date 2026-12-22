@@ -4,10 +4,10 @@ lives — running blackdetect on the full file is wasteful (a 2h movie has
 many random dark scenes) and slow.
 
 Every black region of 2 s or more after that 85% mark is returned as a
-candidate for the credit start; the fuser keeps the longest, counted with
-the short silences over it, once it has dropped the dark scenes (see
-fuser). Confidence is 0.7 unless we also see a short silence at it (the
-fuser combines signals)."""
+candidate for the credit start; the fuser drops the dark scenes and keeps
+the longest of the rest, counted with the silences over it (see fuser).
+Confidence is 0.7 unless we also see a short silence at it (the fuser
+combines signals)."""
 
 from __future__ import annotations
 
