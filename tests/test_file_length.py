@@ -149,3 +149,76 @@ def test_a_measured_length_is_not_logged_as_the_catalogs() -> None:
     with capture_logs() as logs:
         assert length.of("film.mkv", 90_000, 500_000, item_id="i") == 90_000
     assert logs == []
+
+
+# ------------------------------------- the picture's and sound's, not the container's
+def _stream(kind: str, duration: str | None = None, *, picture_of_cover: bool = False,
+            **tags: str) -> dict:
+    """A stream as ffprobe's JSON says it."""
+    out = {"codec_type": kind, "disposition": {"attached_pic": int(picture_of_cover)},
+           "tags": {name.replace("_", "-"): value for name, value in tags.items()}}
+    return {**out, "duration": duration} if duration else out
+
+
+@pytest.mark.parametrize(("streams", "ms"), [
+    pytest.param([_stream("video", "600.0"), _stream("audio", "600.5"),
+                  _stream("subtitle", "720.0")], 600_500, id="the longest of picture and sound"),
+    pytest.param([_stream("video", DURATION="00:10:00.000000000"),
+                  _stream("audio", DURATION="00:09:59.000000000"),
+                  _stream("subtitle", DURATION="00:12:00.900000000")], 600_000,
+                 id="matroska's tags"),
+    pytest.param([_stream("video", DURATION_eng="00:10:00.000000000")], 600_000,
+                 id="a tag with its language"),
+    pytest.param([_stream("video", DURATION="00:10:00.000000000",
+                          DURATION_eng="00:20:00.000000000")], 600_000,
+                 id="the muxer's tag before an older one carried over"),
+    pytest.param([_stream("video", "600.0"), _stream("video", "720.0", picture_of_cover=True)],
+                 600_000, id="a cover picture is no video"),
+    pytest.param([_stream("audio", DURATION="01:00:00.500000000")], 3_600_500, id="hours"),
+    pytest.param([_stream("video", "999999.0"), _stream("audio", "600.0")], 600_000,
+                 id="a stream of over a day says nothing"),
+    pytest.param([_stream("video"), _stream("audio", DURATION="soon"),
+                  _stream("subtitle", "700.0")], 720_000, id="none says: the container"),
+    pytest.param([_stream("video", "720.0", picture_of_cover=True)], 720_000,
+                 id="a cover alone: the container"),
+    pytest.param([], 720_000, id="no streams: the container"),
+])
+def test_the_length_a_header_states(streams: list[dict], ms: int) -> None:
+    assert length.stated({"format": {"duration": "720.000000"}, "streams": streams}) == ms
+
+
+def test_a_header_that_states_nothing_states_none() -> None:
+    assert length.stated({"format": {}, "streams": [_stream("video")]}) is None
+    assert length.stated({}) is None
+
+
+def test_the_last_chapter_ends_with_the_picture_not_with_a_stray_cue() -> None:
+    probed = {"format": {"duration": "720.0", "start_time": "0.0"},
+              "streams": [_stream("video", "600.0"), _stream("subtitle", "720.0")]}
+    assert chapters._end_of(probed, None) == 600_000
+
+
+@pytest.fixture(scope="module", params=["mkv", "mp4"])
+def stray_cue(request: pytest.FixtureRequest, film: str,
+              tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The film with one subtitle cue two minutes past its end."""
+    folder = tmp_path_factory.mktemp("cue")
+    srt = folder / "cue.srt"
+    srt.write_text("1\n00:00:40,000 --> 00:00:42,000\nhello\n\n"
+                   "2\n00:12:00,000 --> 00:12:00,900\nend\n\n", encoding="utf-8")
+    path = folder / f"film.{request.param}"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", film, "-i", str(srt), "-c", "copy",
+         "-c:s", "srt" if request.param == "mkv" else "mov_text", str(path)],
+        check=True, capture_output=True, timeout=120,
+    )
+    return str(path)
+
+
+@needs_ffmpeg
+def test_a_stray_cue_does_not_lengthen_the_title(stray_cue: str) -> None:
+    assert chapters.detect(stray_cue).read.length_ms == pytest.approx(600_000, abs=2_000)
+    assert length.probe(stray_cue) == pytest.approx(600_000, abs=2_000)
+    assert chromaprint._file_duration(stray_cue) == pytest.approx(600, abs=2)
+    assert _marks(stray_cue, 600_000) == [("credits", 525_000, 560_000)]
+

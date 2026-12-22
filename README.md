@@ -252,18 +252,18 @@ A title's chapters live in the catalog, not in its package, which carries
 none: the original is the only place they are read from. The analyzer
 reads them from the original's header (`pipelines/chapters.py`): ffprobe
 with `-nofind_stream_info`, the container's chapter marks, its format's
-duration and its streams' durations, and nothing probed or decoded — a
-header takes seconds even of a remux, most of it an MKV's attachments.
+duration and its streams' types and durations, and nothing probed or
+decoded — a header takes seconds even of a remux, most of it an MKV's
+attachments.
 
 A mark the header gives no end (Matroska written without
 `ChapterTimeEnd`, as mkvmerge writes a simple chapter file; an MP4's Nero
 chapters) ends where the next later mark starts, the last where the file
-does (the format's duration, else its longest stream's, else the
-catalog's length of the title): what ffprobe works out itself once it
-decodes. A start before 0 is 0. A mark that still has no length is left
-out, and counted: a read says how many marks the header held (`found`)
-and which it left out (`note`). A title keeps no control character and
-at most 120 characters.
+does (its [length](#the-length-of-a-title) as the header states it, else
+the catalog's length of the title). A start before 0 is 0. A mark that
+still has no length is left out, and counted: a read says how many marks
+the header held (`found`) and which it left out (`note`). A title keeps no
+control character and at most 120 characters.
 
 A read that fails is no file without chapters. ffprobe that exits with an
 error, prints no JSON or does not answer within 2 minutes
@@ -763,14 +763,19 @@ apart from an examination of the pictures:
 
 Every rule about where a title ends goes by the length measured on its file:
 the scans of the last 15 % (black frames, silence), the credits tail of
-`chromaprint` and the credit cues of the subtitles, a segment that runs to
-the end, the shares of the runtime below, and the keyframe's window. It is
-measured once a pass: the header's duration as the chapter step reads it,
-else what ffprobe works out of the file. The catalog's runtime, which can be
-a metadata provider's (whole minutes, another cut or speed), is used only
-where neither gives one (none, zero, or more than a day); the log says so
-(`length.from_catalog`). A file of several episodes is one thing to play: its
-length is the whole file's. Below, "runtime" is this length.
+`chromaprint` (a sibling's too) and the credit cues of the subtitles, a
+segment that runs to the end, the shares of the runtime below, and the
+keyframe's window. It is the length of the picture and the sound: the longest
+video or audio stream's (its duration, or Matroska's `DURATION` tag; an
+attached cover picture is no video), and the container's duration only where
+no such stream states one — a subtitle that runs on past the picture makes
+the container longer, not the title. It is measured once a pass: from the
+header as the chapter step reads it, else from what ffprobe works out of the
+file. The catalog's runtime, which can be a metadata provider's (whole
+minutes, another cut or speed), is used only where neither gives one (none,
+zero, or more than a day); the log says so (`length.from_catalog`). A file of
+several episodes is one thing to play: its length is the whole file's. Below,
+"runtime" is this length.
 
 ## One intro, one credits
 

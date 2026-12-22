@@ -278,7 +278,9 @@ def test_the_read_reads_the_header_alone(tmp_path: Path, monkeypatch: pytest.Mon
     assert chapters.read(str(path)).ok
     args = (tmp_path / "bin" / "args").read_text().split()
     assert "-nofind_stream_info" in args and "-show_chapters" in args
-    assert args[args.index("-show_entries") + 1] == "format=duration,start_time:stream=duration"
+    assert args[args.index("-show_entries") + 1] == (
+        "format=duration,start_time:stream=codec_type,duration:stream_tags"
+        ":stream_disposition=attached_pic")
     assert not {"-show_frames", "-show_packets", "-count_frames", "-count_packets"} & set(args)
     chapters.probe_version.cache_clear()
 
@@ -327,12 +329,9 @@ def test_a_mark_is_kept_as_the_catalog_takes_it() -> None:
 
 def test_where_the_file_ends() -> None:
     assert chapters._end_of({"format": {"duration": "100.0", "start_time": "0.5"}}, None) == 100_500
-    assert (
-        chapters._end_of(
-            {"format": {}, "streams": [{"duration": "90"}, {"duration": "95.5"}]}, None
-        )
-        == 95_500
-    )
+    streams = [{"codec_type": "video", "duration": "90"},
+               {"codec_type": "audio", "duration": "95.5"}]
+    assert chapters._end_of({"format": {}, "streams": streams}, None) == 95_500
     assert chapters._end_of({"format": {}, "streams": [{}]}, 80_000) == 80_000
     assert chapters._end_of({}, None) is None
 

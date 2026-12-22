@@ -24,6 +24,8 @@ import subprocess
 
 import structlog
 
+from .length import probe
+
 log = structlog.get_logger(__name__)
 
 # How far in we'll scan from each end. The intro is almost always inside
@@ -165,18 +167,9 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
 
 
 def _file_duration(path: str) -> float:
-    """ffprobe a single file for duration in seconds. Used only on
-    sibling paths where we don't already have the value from katalog."""
-    cmd = [
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration",
-        "-of", "json", path,
-    ]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
-        return float(json.loads(r.stdout)["format"]["duration"])
-    except Exception:
-        return 0.0
+    """A sibling's length in seconds, as a title's is measured (length.probe:
+    its picture's and sound's); 0 when ffprobe can't say."""
+    return (probe(path) or 0) / 1000
 
 
 def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
