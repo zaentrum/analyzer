@@ -878,12 +878,23 @@ A message is committed once its work is in: the segments written and
   5 minutes. After that the message is left uncommitted and read again,
   with one log line (`consumer.handover_undelivered`, with the reason and
   the tries), round after round until the broker takes the event.
-- A catalog that can't answer (not reached, too slow, 5xx; also a step
-  list that can't be read) is no "nothing to do": one log line
+- A catalog that is away (not reached, too slow, 502, 503, 504; also a
+  step list that can't be read) is no "nothing to do": one log line
   (`consumer.catalog_unavailable`), the message left uncommitted, 30 s,
-  and it is read again. So for the item, its steps, its siblings, the
-  segment write and the failure report. A 4xx is no outage: it is handled
-  as before.
+  and it is read again, for as long as it takes. So for the item, its
+  steps, its siblings, the segment write and the failure report.
+- A token endpoint that gives no token, whatever it answers, a 4xx too (a
+  changed client secret), is the catalog away: no title fails for it. It is
+  logged (`oidc.token_refused`, with the status and the OAuth error code).
+- Any other 5xx, a plain 500, may be of the one title. It is waited for the
+  same way for 5 minutes in all for a message (`SERVER_ERROR_WAIT_SECONDS`
+  in `worker.py`); then it counts as a refusal: the title fails and the next
+  message comes. A siblings list is gone without, as a refused one is.
+- A 4xx of the catalog's is no outage: it is handled as before.
+- Segments that are not stored (refused, or a 500 past its wait) leave no
+  step finished that found them: each is reported `failed`
+  (`segments not stored: …`), so the catalog retries it. A step the catalog
+  won't take that report of either is logged (`segments.step_not_marked`).
 - The analysis is not run again for either: the worker keeps what is left
   to do, by the message's partition, offset and value, and does only that.
   A worker that restarted finds the steps terminal and sends the event.

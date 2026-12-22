@@ -12,7 +12,11 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -34,16 +38,36 @@ class ClaimTimedOut(Exception):
     """The catalog did not answer a claim in time: it is there, and slow."""
 
 
+# What says that the catalog is away: what a gateway answers while nothing
+# answers behind it, or a service that starts or stops.
+AWAY_STATUSES = frozenset({502, 503, 504})
+
+
 class Unavailable(Exception):
     """The catalog cannot answer: it (or the token endpoint) is not reached,
-    does not answer in time, or answers 5xx; for a step list also an answer
-    that cannot be read. Nothing is known then, or nothing was taken, so the
-    message in hand must not be committed. A 4xx is not this."""
+    does not answer in time, or answers one of AWAY_STATUSES; for a step list
+    also an answer that cannot be read. Nothing is known then, or nothing was
+    taken, so the message in hand must not be committed, however long this
+    lasts. A 4xx is not this (the token endpoint's apart: NoToken). Its kind
+    ServerError is waited with only so long."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         # The error's class name or the status: never an address.
         self.reason = reason
+
+
+class ServerError(Unavailable):
+    """The catalog is there and answers with a server error none of
+    AWAY_STATUSES, a plain 500. That may be of the one title asked about, so
+    it is waited with only so long (worker.SERVER_ERROR_WAIT_SECONDS); see
+    KatalogClient.server_errors_refused."""
+
+
+class NoToken(Unavailable):
+    """The token endpoint gave no token, whatever it answered, a 4xx too: a
+    changed secret or a removed client is no title's fault, and no title may
+    fail for it."""
 
 
 @dataclass(frozen=True)
@@ -128,6 +152,8 @@ class KatalogClient:
         self._http = httpx.Client(timeout=timeout_seconds)
         self._token: str | None = None
         self._token_expires_at: float = 0.0
+        # per thread: see server_errors_refused
+        self._local = threading.local()
 
     def close(self) -> None:
         self._http.close()
@@ -136,18 +162,28 @@ class KatalogClient:
     def _ensure_token(self) -> str:
         if self._token and time.time() < self._token_expires_at:
             return self._token
-        resp = self._http.post(
-            self._token_url,
-            data={
-                "grant_type": "client_credentials",
-                "client_id": self._client_id,
-                "client_secret": self._client_secret,
-            },
-        )
-        resp.raise_for_status()
-        body = resp.json()
-        self._token = body["access_token"]
-        ttl = int(body.get("expires_in", 60))
+        try:
+            resp = self._http.post(
+                self._token_url,
+                data={
+                    "grant_type": "client_credentials",
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                },
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            token = body["access_token"]
+            ttl = int(body.get("expires_in", 60))
+        except httpx.TransportError:
+            raise  # not reached: the caller's to read, as for the catalog
+        except Exception as e:
+            refused = e.response if isinstance(e, httpx.HTTPStatusError) else None
+            reason = f"http {refused.status_code}" if refused is not None else type(e).__name__
+            # never what was sent, and of the answer its error code alone
+            log.error("oidc.token_refused", reason=reason, error=_oauth_error(refused))
+            raise NoToken(reason) from e
+        self._token = token
         self._token_expires_at = time.time() + ttl - TOKEN_REFRESH_LEAD_SECONDS
         log.debug("oidc.token_refreshed", expires_in=ttl)
         return self._token
@@ -171,20 +207,32 @@ class KatalogClient:
             return resp
         return resp  # type: ignore[return-value]
 
+    @contextmanager
+    def server_errors_refused(self, refused: bool) -> Iterator[None]:
+        """While the body runs, with `refused`: a server error of the
+        catalog's own (ServerError) to this thread is waited with no longer,
+        and raises httpx.HTTPStatusError, as a refusal does."""
+        self._local.refused = refused
+        try:
+            yield
+        finally:
+            self._local.refused = False
+
     def _ask(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         """A request the commit of the message in hand depends on. Raises
-        Unavailable when no answer comes or it is a 5xx, the token's
-        included; any other status is the caller's to read."""
+        Unavailable when no answer comes, it is one of AWAY_STATUSES or there
+        is no token (NoToken), and ServerError for any other 5xx; any other
+        status is the caller's to read."""
         try:
             resp = self._request(method, path, **kwargs)
         except httpx.TransportError as e:
             raise Unavailable(type(e).__name__) from e
-        except httpx.HTTPStatusError as e:  # the token endpoint's answer
-            if e.response.status_code >= 500:
-                raise Unavailable(f"http {e.response.status_code}") from e
-            raise
-        if resp.status_code >= 500:
+        if resp.status_code in AWAY_STATUSES:
             raise Unavailable(f"http {resp.status_code}")
+        if resp.status_code >= 500:
+            if getattr(self._local, "refused", False):
+                resp.raise_for_status()
+            raise ServerError(f"http {resp.status_code}")
         return resp
 
     # -------------------------------------------------------- item detail
@@ -251,7 +299,8 @@ class KatalogClient:
         the worker to skip pipelines whose step is already done or marked
         not_applicable. A list that cannot be had is unknown, not empty:
         Unavailable, or finished work would be analyzed again. A 4xx returns
-        {}, so the pass falls through to doing the work."""
+        {}, so the pass falls through to doing the work. A server error waited
+        with no longer (server_errors_refused) raises."""
         try:
             resp = self._ask(
                 "GET",
@@ -268,11 +317,8 @@ class KatalogClient:
             body = resp.json()
             steps = body.get("steps") or {}
             return {str(k): str(v) for k, v in steps.items()}
-        except Unavailable:
+        except (Unavailable, httpx.HTTPStatusError):
             raise
-        except httpx.HTTPStatusError as e:  # the token endpoint's 4xx
-            log.warning("steps.get_exception", item_id=item_id, error=str(e)[:200])
-            return {}
         except Exception as e:
             raise Unavailable(type(e).__name__) from e
 
@@ -705,6 +751,17 @@ class KatalogClient:
         except Exception as e:
             log.warning("step.upsert_exception", item_id=item_id, step=step, error=str(e)[:200])
 
+    def mark_step_failed(self, item_id: str, step: str, error: str) -> None:
+        """Report a step failed that was reported finished, as what it found
+        is not stored. The commit waits for this one (_ask), unlike
+        upsert_step."""
+        resp = self._ask(
+            "PUT",
+            f"/api/analyze/items/{item_id}/steps/{step}",
+            json={"status": "failed", "error": error[:500]},
+        )
+        resp.raise_for_status()
+
     def fail(self, item_id: str, reason: str) -> None:
         resp = self._ask(
             "POST",
@@ -718,6 +775,16 @@ class KatalogClient:
                 status=resp.status_code,
                 body=resp.text[:300],
             )
+
+
+def _oauth_error(refused: httpx.Response | None) -> str | None:
+    """The error code of a token endpoint's refusal (RFC 6749, 5.2), when it
+    names one: nothing else of the answer is logged."""
+    try:
+        code = refused.json().get("error") if refused is not None else None
+    except (ValueError, AttributeError):
+        return None
+    return code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
 
 
 def _taken(status: int | None) -> bool:

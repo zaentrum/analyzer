@@ -21,6 +21,7 @@ from test_redelivery import BASE, DONE, ITEM, Catalog, Detectors, event, retry
 
 from analyzer import kafka, worker
 from analyzer.katalog import KatalogClient
+from analyzer.pipelines import chapters
 
 OTHER = "7a1c0de0-0000-4000-8000-000000000009"
 CONSUMED = "stube.catalog.item.enriched"
@@ -161,17 +162,21 @@ class Broker:
 
 class AwayCatalog(Catalog):
     """test_redelivery's catalog, a part of which can be away: `away[part]`
-    is what it answers then (a status, a body, or a transport error raised),
-    after `first[part]` calls it still answers. It serves OTHER too."""
+    is what it answers then (a status, a body, a response made by a call, or
+    a transport error raised), after `first[part]` calls it still answers;
+    for the paths of `broken` alone when that names a title. It serves OTHER
+    too."""
 
     def __init__(self, path: Path, steps: dict[str, str] | None = None) -> None:
         super().__init__(path, steps or {})
-        self.away: dict[str, int | str | Exception] = {}
+        self.away: dict[str, object] = {}
         self.first: dict[str, int] = {}
+        self.broken: str | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         part = ("token" if path == "/token" else
+                "step" if "/steps/" in path and request.method == "PUT" else
                 "siblings" if path.endswith("/siblings") else
                 "steps" if path.endswith("/steps") and request.method == "GET" else
                 "fail" if path.endswith("/fail") else
@@ -179,13 +184,15 @@ class AwayCatalog(Catalog):
                 "item" if path.startswith("/api/analyze/items/") and request.method == "GET"
                 and path.count("/") == 4 else "other")
         answer = self.away.get(part, self.away.get("all"))
-        if answer is not None:
+        if answer is not None and (self.broken or "") in path:
             if self.first.get(part, 0) > 0:
                 self.first[part] -= 1
             elif isinstance(answer, Exception):
                 raise answer
             elif isinstance(answer, str):
                 return httpx.Response(200, text=answer)
+            elif callable(answer):
+                return answer()
             else:
                 return httpx.Response(answer, text="not now")
         if OTHER in path and request.method == "GET":
@@ -540,3 +547,223 @@ def test_a_stop_while_the_catalog_is_away_leaves_the_message(loop: Loop) -> None
     loop.run(broker)
     assert broker.committed() == [] and broker.stop.waited == [30]
     assert loop.found.calls == []
+
+
+# ------------------------------------------------------ a 500 that does not end
+# The waits of 30 s that make up the 300 s a message is waited with over it.
+PATIENCE = 10
+
+
+def two_titles() -> list[dict]:
+    return [event(), {**event(), "itemId": OTHER}]
+
+
+def left(catalog: AwayCatalog, item: str = ITEM) -> dict[str, str]:
+    """The status each of the item's steps was last reported in."""
+    return {path.rsplit("/", 1)[1]: body["status"] for method, path, body in catalog.writes
+            if method == "PUT" and f"/items/{item}/steps/" in path}
+
+
+def step_errors(catalog: AwayCatalog) -> set[str]:
+    return {body["error"] for _m, path, body in catalog.writes
+            if f"/items/{ITEM}/steps/" in path and body["status"] == "failed"}
+
+
+def failed_titles(catalog: AwayCatalog) -> list[str]:
+    return [path.split("/")[4] for _m, path, _b in catalog.writes if path.endswith("/fail")]
+
+
+@pytest.mark.parametrize("status", [500, 501])
+@pytest.mark.parametrize("part", ["item", "steps"])
+def test_a_title_whose_read_keeps_answering_500_fails_and_the_next_one_goes_on(
+    loop: Loop, part: str, status: int,
+) -> None:
+    loop.catalog.away = {part: status}
+    loop.catalog.broken = ITEM
+    broker = loop.broker(events=two_titles())
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * PATIENCE
+    assert lines(logs, "consumer.catalog_unavailable") == [away(f"http {status}")] * PATIENCE
+    assert failed_titles(loop.catalog) == [ITEM]
+    assert broker.did("taken", "commit") == [("commit", 0), ("taken", OTHER), ("commit", 1)]
+
+
+def test_a_catalog_that_answers_500_to_everything_of_a_title_does_not_hold_the_next(
+    loop: Loop,
+) -> None:
+    # The failure report is refused too: it is logged, and the message done.
+    loop.catalog.away = {"all": 500}
+    loop.catalog.broken = ITEM
+    broker = loop.broker(events=two_titles())
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * PATIENCE
+    assert [e["item_id"] for e in lines(logs, "consumer.fail_report_failed")] == [ITEM]
+    assert broker.did("taken", "commit") == [("commit", 0), ("taken", OTHER), ("commit", 1)]
+
+
+def test_the_wait_over_500_is_one_for_the_message_and_counts_no_outage(loop: Loop) -> None:
+    # Six waits over the item read's 500, twenty over a 503 between them, and
+    # four more over the segment write's 500: ten over 500 in all.
+    loop.catalog.away = {"item": 500}
+    broker = loop.broker()
+    later = {4: {"item": 503}, 24: {"item": 500}, 26: {"segments": 500}}
+
+    def change(waits: int) -> None:
+        loop.catalog.away = later.get(waits, loop.catalog.away)
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (PATIENCE + 20)
+    assert failed_titles(loop.catalog) == [ITEM]
+    assert broker.committed() == [0] and broker.sends == []
+    assert loop.found.calls == PASS
+
+
+def test_each_message_is_waited_with_for_itself(loop: Loop) -> None:
+    loop.catalog.away = {"item": 500}
+    broker = loop.broker(events=two_titles())
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (2 * PATIENCE)
+    assert failed_titles(loop.catalog) == [ITEM, OTHER]
+    assert broker.committed() == [0, 1]
+
+
+@pytest.mark.parametrize("failure", [502, 503, 504, httpx.ConnectError("refused")],
+                         ids=["502", "503", "504", "refused"])
+def test_a_catalog_that_is_away_is_waited_for_past_five_minutes(
+    loop: Loop, failure: int | Exception,
+) -> None:
+    loop.catalog.away = {"item": failure}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 3 * PATIENCE)
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (3 * PATIENCE)
+    assert loop.catalog.failures() == []
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_siblings_list_that_keeps_answering_500_is_gone_without(loop: Loop) -> None:
+    # As a refused one: the title is analyzed without the comparison.
+    loop.catalog.away = {"siblings": 500}
+    broker = loop.broker()
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * PATIENCE
+    assert len(lines(logs, "chromaprint.siblings_failed")) == 1
+    assert loop.catalog.failures() == [] and loop.found.calls == PASS
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+# What a pass of the fakes leaves of its steps when its segments are not stored:
+# failed where it found some, as it was where it found none.
+NOT_STORED = {"tidb": "failed", "subtitle": "failed", "blackframe": "failed",
+              "silence": "skipped", "chapter": "done"}
+
+
+@pytest.mark.parametrize(("status", "waits"), [(500, PATIENCE), (403, 0), (400, 0)])
+def test_segments_that_are_not_stored_leave_no_step_finished_that_found_them(
+    loop: Loop, status: int, waits: int,
+) -> None:
+    loop.catalog.away = {"segments": status}
+    loop.catalog.broken = ITEM
+    broker = loop.broker(events=two_titles())
+    loop.run(broker)
+    assert broker.stop.waited == [30] * waits
+    assert left(loop.catalog) == NOT_STORED
+    assert step_errors(loop.catalog) == {f"segments not stored: http {status}"}
+    assert failed_titles(loop.catalog) == [ITEM]
+    assert broker.did("taken", "commit") == [("commit", 0), ("taken", OTHER), ("commit", 1)]
+
+
+def test_the_chapter_step_is_failed_too_when_its_segments_are_not_stored(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    opening = {"kind": "intro", "startMs": 0, "endMs": 30_000, "source": "chapter",
+               "confidence": 0.9, "label": "Intro"}
+    monkeypatch.setattr(chapters, "detect", lambda *_a, **_k: chapters.ChapterResult(
+        segments=[dict(opening)], chapters=[{"title": "Intro", "startMs": 0, "endMs": 30_000}]))
+    loop.catalog.away = {"segments": 500}
+    loop.run(loop.broker())
+    assert left(loop.catalog) == {**NOT_STORED, "chapter": "failed"}
+
+
+def test_the_retry_of_a_title_whose_segments_were_not_stored_writes_them(loop: Loop) -> None:
+    loop.catalog.away = {"segments": 500}
+    loop.run(loop.broker())
+    assert loop.catalog.segment_writes() == []
+    loop.catalog.away = {}
+    again = loop.broker(events=[retry()])
+    loop.run(again)
+    [written] = loop.catalog.segment_writes()
+    assert {s["source"] for s in written} == {"tidb", "subtitle", "blackframe"}
+    assert set(left(loop.catalog).values()) == {"done", "skipped"}
+    assert again.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]
+
+
+def test_a_step_that_cannot_be_reported_failed_is_waited_for(loop: Loop) -> None:
+    loop.catalog.away = {"segments": 500}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == PATIENCE:
+            loop.catalog.away = {"segments": 500, "step": 503}
+        if waits == PATIENCE + 1:
+            loop.catalog.away = {"segments": 500}
+
+    broker.stop.on_wait = change
+    loop.run(broker)
+    assert broker.stop.waited == [30] * (PATIENCE + 1)
+    assert left(loop.catalog) == NOT_STORED
+    assert failed_titles(loop.catalog) == [ITEM] and broker.committed() == [0]
+
+
+def test_a_catalog_that_takes_no_step_report_either_is_logged(loop: Loop) -> None:
+    loop.catalog.away = {"segments": 500}
+    broker = loop.broker()
+
+    def change(waits: int) -> None:
+        if waits == PATIENCE:
+            loop.catalog.away = {"segments": 500, "step": 500}
+
+    broker.stop.on_wait = change
+    logs = loop.run(broker)
+    assert {e["step"] for e in lines(logs, "segments.step_not_marked")} == {
+        "tidb", "subtitle", "blackframe"}
+    assert broker.committed() == [0]
+
+
+# ------------------------------------------------------------------- the token
+def refusal(status: int):
+    """A token endpoint's refusal, which repeats what it was sent."""
+    return lambda: httpx.Response(status, json={
+        "error": "invalid_client", "error_description": "wrong secret: not-a-secret"})
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 500])
+def test_a_token_that_is_refused_is_waited_for_and_drains_nothing(
+    loop: Loop, status: int,
+) -> None:
+    loop.catalog.away = {"token": refusal(status)}
+    broker = loop.broker(events=two_titles())
+    back_after(broker.stop, loop.catalog, 2 * PATIENCE)
+    logs = loop.run(broker)
+    assert broker.stop.waited == [30] * (2 * PATIENCE)
+    assert loop.catalog.failures() == []
+    assert broker.did("taken", "commit") == [
+        ("taken", ITEM), ("commit", 0), ("taken", OTHER), ("commit", 1)]
+    assert lines(logs, "oidc.token_refused") == [{
+        "event": "oidc.token_refused", "log_level": "error", "reason": f"http {status}",
+        "error": "invalid_client"}] * (2 * PATIENCE)
+    assert "not-a-secret" not in json.dumps(logs, default=str)
+
+
+def test_a_secret_changed_during_a_title_keeps_its_segments_for_later(loop: Loop) -> None:
+    # The first token holds until the catalog refuses it: then there is none.
+    loop.catalog.away = {"token": 401, "segments": 401}
+    loop.catalog.first = {"token": 1}
+    broker = loop.broker()
+    back_after(broker.stop, loop.catalog, 3)
+    loop.run(broker)
+    assert broker.stop.waited == [30] * 3
+    assert loop.catalog.failures() == [] and loop.found.calls == PASS
+    assert len(loop.catalog.segment_writes()) == 1
+    assert broker.did("taken", "commit") == [("taken", ITEM), ("commit", 0)]

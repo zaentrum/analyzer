@@ -28,11 +28,12 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 import structlog
 from confluent_kafka import Consumer, Producer
 
 from . import kafka
-from .katalog import ClaimedItem, KatalogClient, Unavailable
+from .katalog import ClaimedItem, KatalogClient, ServerError, Unavailable
 from .pipelines import blackframe, chapters, chromaprint, fuser, keyframe, silence, subtitles, tidb
 
 # Segment kinds that don't make sense for a given media type. Movies are
@@ -58,6 +59,13 @@ HEARTBEAT_SECONDS = 600.0
 # How long a message waits before it is read again when the catalog cannot
 # answer (katalog.Unavailable). A stop ends the wait.
 CATALOG_PAUSE_SECONDS = 30.0
+
+# How long, in all, one message is waited with over a server error of the
+# catalog's own (katalog.ServerError, a plain 500). It may be of this one
+# title, which would hold its partition for ever: from then on it counts as
+# a refusal does, the title fails and the next message comes. A catalog that
+# is away (no answer, 502, 503, 504, no token) is waited for without end.
+SERVER_ERROR_WAIT_SECONDS = 300.0
 
 # What is left to do for a consumed message before its offset is committed:
 # called with the producer, it does that and returns what follows the commit.
@@ -107,9 +115,12 @@ class AnalyzeResult:
     pass's chapter step read. `segments` is None when the pass leaves the
     catalog's segments as they are (see `_fuse`); `chapters` is None when
     its chapter step did not run (finished before), or could not read the
-    header: the catalog's chapters stay as they are."""
+    header: the catalog's chapters stay as they are. `found_by` names the
+    steps this pass ran that found segments: they are finished only once
+    the segments are stored."""
     segments: list[dict] | None
     chapters: list[dict] | None
+    found_by: tuple[str, ...] = ()
 
 
 class ChapterReadFailed(RuntimeError):
@@ -324,7 +335,8 @@ def analyze_one(
     if client is not None:
         _maybe_extract_keyframe(item, fused or [], client)
 
-    return AnalyzeResult(segments=fused, chapters=chapters_read)
+    return AnalyzeResult(segments=fused, chapters=chapters_read,
+                         found_by=tuple(name for name, sig in signals if sig))
 
 
 def _chapter_details(result: chapters.ChapterResult) -> str:
@@ -464,11 +476,11 @@ def _already_analyzed(steps: dict[str, str]) -> bool:
 
 def _process_item(
     item: ClaimedItem, client: KatalogClient, *, retry: bool = False,
-) -> list[dict] | None:
-    """Run the per-item analysis and return the segments to write (None:
-    the catalog's stay). Raises on an unrecoverable per-item error so the
-    caller can mark it failed. A retry runs only the passes that aren't
-    finished."""
+) -> AnalyzeResult:
+    """Run the per-item analysis and return what it found, the segments to
+    write among it (None: the catalog's stay). Raises on an unrecoverable
+    per-item error so the caller can mark it failed. A retry runs only the
+    passes that aren't finished."""
     result = analyze_one(item, client=client,
                          short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
     # (the chapters were written by their step, before it said so; a pass
@@ -481,7 +493,7 @@ def _process_item(
         segments=len(result.segments) if result.segments is not None else "kept",
         chapters=len(result.chapters) if result.chapters is not None else "kept",
     )
-    return result.segments
+    return result
 
 
 def run_event_consumer(
@@ -525,7 +537,9 @@ def run_event_consumer(
     round of tries) and a catalog that cannot answer (Unavailable) leave
     the message uncommitted: it is rewound and comes again. What was done
     for it is kept (`owed`), so only what is left is done then: the
-    analysis never runs again for that.
+    analysis never runs again for that. A catalog that is away is waited
+    for without end; a plain 500 of its own (ServerError) for
+    SERVER_ERROR_WAIT_SECONDS a message, then it counts as a refusal.
     """
     consumer: Consumer | None = None
     producer: Producer | None = None
@@ -545,6 +559,8 @@ def run_event_consumer(
         # itself: partition, offset and value. The value, because a broker
         # that lost its log gives the offset to another message.
         owed: dict[tuple[int, int, bytes], Owed] = {}
+        # How long each was waited with over a server error.
+        waited: dict[tuple[int, int, bytes], float] = {}
         while not stop.is_set():
             msg = consumer.poll(1.0)
             if msg is None:
@@ -557,9 +573,13 @@ def run_event_consumer(
                 stop.wait(error_sleep)
                 continue
 
+            place = _place(msg)
             try:
-                _handle_message(consumer, producer, client, msg, produce_topic,
-                                produce_step, stop, owed, pictures)
+                with client.server_errors_refused(
+                        waited.get(place, 0.0) >= SERVER_ERROR_WAIT_SECONDS):
+                    _handle_message(consumer, producer, client, msg, produce_topic,
+                                    produce_step, stop, owed, pictures)
+                waited.pop(place, None)
             except kafka.Undelivered as e:
                 # Not a failure of the item: its steps stand as reported.
                 log.error("consumer.handover_undelivered",
@@ -576,6 +596,8 @@ def run_event_consumer(
                           item_id=kafka.parse_item_id(msg.value()), reason=e.reason)
                 kafka.rewind(consumer, msg)
                 stop.wait(CATALOG_PAUSE_SECONDS)
+                if isinstance(e, ServerError):
+                    waited[place] = waited.get(place, 0.0) + CATALOG_PAUSE_SECONDS
     except Exception as e:
         # A failure here is fatal to the consumer thread; main's /readyz
         # goes red once the thread dies so k8s restarts the pod.
@@ -592,6 +614,11 @@ def run_event_consumer(
         if consumer is not None:
             consumer.close()
         log.info("consumer.stopped")
+
+
+def _place(msg: Any) -> tuple[int, int, bytes]:
+    """What a consumed message is known by until it is committed."""
+    return msg.partition(), msg.offset(), msg.value()
 
 
 def _handle_message(
@@ -616,7 +643,7 @@ def _handle_message(
         consumer.commit(message=msg)
         return
 
-    place = (msg.partition(), msg.offset(), msg.value())
+    place = _place(msg)
     rest = owed.get(place)
     if rest is None:
         rest = owed[place] = _work(
@@ -667,12 +694,12 @@ def _work(
         # Idempotency guard: skip the expensive rework if the item was
         # already fully analyzed, but still emit the next event so the
         # pipeline advances. A retry has unfinished passes: it runs them.
-        segments = None
+        result = AnalyzeResult(segments=None, chapters=None)  # no pass
         if finished or (not retry and _already_analyzed(steps)):
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
             try:
-                segments = _process_item(item, client, retry=retry)
+                result = _process_item(item, client, retry=retry)
             except FileNotFoundError as e:
                 return _failed(client, item.id, f"file missing: {e}")
     except Unavailable:
@@ -699,13 +726,13 @@ def _work(
             except Exception as e:  # never fails the item
                 log.warning("picture.handover_failed", item_id=item.id, error=str(e)[:300])
 
-    return _hand_over(client, item, segments, produce_topic, produce_step, stop, then)
+    return _hand_over(client, item, result, produce_topic, produce_step, stop, then)
 
 
 def _hand_over(
     client: KatalogClient,
     item: ClaimedItem,
-    segments: list[dict] | None,
+    result: AnalyzeResult,
     produce_topic: str,
     produce_step: str,
     stop: threading.Event,
@@ -722,16 +749,42 @@ def _hand_over(
         type_=item.type,
         source="analyzer",
     )
+    segments = result.segments
 
     def hand_over(producer: Producer) -> Callable[[], None]:
         nonlocal segments
         if segments is not None:
-            client.upload_segments(item.id, segments)
+            try:
+                client.upload_segments(item.id, segments)
+            except Unavailable:
+                raise
+            except Exception as e:
+                if segments:
+                    _fail_steps(client, item.id, result.found_by, e)
+                raise
             segments = None  # taken: not written again
         kafka.produce_event(producer, produce_topic, event, stop)
         return then
 
     return hand_over
+
+
+def _fail_steps(
+    client: KatalogClient, item_id: str, steps: tuple[str, ...], error: Exception,
+) -> None:
+    """The segments of a pass are not stored: the steps that found them are
+    not left finished, so the catalog retries them. Raises Unavailable while
+    it can't be told."""
+    status = error.response.status_code if isinstance(error, httpx.HTTPStatusError) else None
+    why = f"http {status}" if status else type(error).__name__
+    for step in steps:
+        try:
+            client.mark_step_failed(item_id, step, f"segments not stored: {why}")
+        except Unavailable:
+            raise
+        except Exception as e:
+            log.error("segments.step_not_marked", item_id=item_id, step=step,
+                      error=str(e)[:200])
 
 
 def _failed(client: KatalogClient, item_id: str, reason: str) -> Owed:
