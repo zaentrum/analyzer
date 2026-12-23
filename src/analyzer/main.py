@@ -9,9 +9,12 @@
     hands out at its pace carry closed captions, read with the pipeline's
     ffprobe 7.1 (CAPTIONS_FFPROBE), never the image's own
   - a per-item packaging consumer (thread, fed by the FastAPI endpoint)
-  - a tiny FastAPI server for /healthz and /readyz, so k8s probes work.
+  - a tiny FastAPI server for /healthz and /readyz, so k8s probes work, and
+    /metrics.
 The event consumer is the actual job; the HTTP server is just kubelet
-plumbing plus the on-demand packaging trigger."""
+plumbing plus the on-demand packaging trigger.
+With MEDIA_ROOTS set, whoever needs a disk that is not there waits for it
+(media): the health answer says what for, and a thread looks again."""
 
 from __future__ import annotations
 
@@ -26,8 +29,9 @@ import threading
 import structlog
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import PlainTextResponse
 
-from . import captions_backfill, chapter_backfill, pictures
+from . import captions_backfill, chapter_backfill, media, pictures
 from .config import Config
 from .katalog import KatalogClient
 from .packager import package_item, package_status
@@ -58,6 +62,7 @@ def main() -> int:
         group_id=cfg.kafka_group_id,
         consume_topic=cfg.consume_topic,
         produce_topic=cfg.produce_topic,
+        media_roots=media.roots(),
     )
 
     client = KatalogClient(
@@ -75,6 +80,11 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, _handle_sigterm)
     signal.signal(signal.SIGINT, _handle_sigterm)
+
+    # A wait for a disk ends, and is said to, though nobody asks any more.
+    threading.Thread(
+        target=media.watch, args=(stop,), daemon=True, name="analyzer-media"
+    ).start()
 
     # The picture worker: the picture areas, each measured in its own
     # process off the consumer's thread. The consumer hands it the titles
@@ -186,6 +196,8 @@ def main() -> int:
             except queue.Empty:
                 continue
             try:
+                if not media.wait_for(src, stop):
+                    continue  # stopping: nothing written of it
                 plog.info("packager.dequeue", item_id=item_id, source=src, type=item_type)
                 package_item(item_id, src, item_type=item_type)
             except Exception as e:
@@ -207,7 +219,13 @@ def main() -> int:
 
     @app.get("/healthz")
     def healthz() -> dict:
-        return {"ok": True}
+        # A wait for a disk is no ill health: a restart would not bring it.
+        waiting = media.waiting()
+        return {"ok": True, **({"waiting": waiting} if waiting else {})}
+
+    @app.get("/metrics", response_class=PlainTextResponse)
+    def metrics() -> str:
+        return media.metrics()
 
     @app.get("/readyz")
     def readyz() -> dict:
