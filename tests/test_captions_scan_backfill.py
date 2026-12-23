@@ -337,20 +337,21 @@ def test_a_disk_that_no_longer_answers_gives_the_original_back(
     assert catalog.kinds() == ["scanning", "released"] and took < 15
 
 
+@pytest.mark.parametrize("why", [UNREAD, "the scan read nothing for 120 s"])
 def test_a_disk_that_fails_the_scan_and_is_there_is_the_file_s_doing_after_a_while(
-    fake_ffprobe, disk, scanner, ffmpeg
+    fake_ffprobe, disk, scanner, ffmpeg, why
 ) -> None:
     times = media.MOMENTS + 1
     catalog = Catalog(*(item(disk, f"t{n}", **SCAN) for n in range(times)))
     scanner.answers = [
-        scan.PacketScan(record=dict(CUT), of=OF, storage=True, error=UNREAD) for _ in range(times)
+        scan.PacketScan(record=dict(CUT), of=OF, storage=True, error=why) for _ in range(times)
     ]
     w = worker(catalog, fake_ffprobe(), ffmpeg)
     for _ in range(times):
         w.claim_once()
     assert catalog.kinds() == ["scanning", "released"] * media.MOMENTS + ["scanning", "original"]
     r = catalog.reported
-    assert (r["scan"], r["scanError"]) == (CUT, UNREAD)
+    assert (r["scan"], r["scanError"]) == (CUT, why)
 
 
 def test_captions_found_before_the_disk_failed_are_reported(
