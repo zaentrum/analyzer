@@ -530,6 +530,12 @@ def _fuse(
     return fused
 
 
+class _NoPictureYet(media.NotReady):
+    """The disk went by the time the title's picture was to be made. Its steps
+    may all be finished by then, so the pass has to be remembered as not done
+    (run_event_consumer)."""
+
+
 def _maybe_extract_keyframe(
     item: ClaimedItem, segments: list[dict], client: KatalogClient, duration_ms: int | None,
 ) -> None:
@@ -545,10 +551,17 @@ def _maybe_extract_keyframe(
         kinds = [] if (item.has_own_poster or item.has_own_backdrop) else ["poster", "backdrop"]
     if not kinds:
         return
+    jpeg = failed = None
     try:
         jpeg = keyframe.extract(item.path, duration_ms, segments)
     except Exception as e:  # noqa: BLE001 - best-effort, must not fail analyze
-        log.warning("keyframe.extract_failed", item_id=item.id, error=str(e)[:200])
+        failed = e
+    try:
+        media.require(item.path)  # no picture of a disk that went is not final
+    except media.NotReady as e:
+        raise _NoPictureYet(e.root, e.reason) from None
+    if failed is not None:
+        log.warning("keyframe.extract_failed", item_id=item.id, error=str(failed)[:200])
         return
     if not jpeg:
         log.info("keyframe.no_usable_frame", item_id=item.id)
@@ -613,17 +626,20 @@ def _of_the_disk(error: Exception, patient: bool) -> bool:
 
 def _process_item(
     item: ClaimedItem, client: KatalogClient, *, retry: bool = False, patient: bool = True,
+    again: bool = False,
 ) -> AnalyzeResult:
     """Run the per-item analysis and return what it found, the segments to
     write among it (None: the catalog's stay). Raises on an unrecoverable
     per-item error so the caller can mark it failed. A retry runs only the
-    passes that aren't finished."""
+    passes that aren't finished; `again`, a pass that lacked the picture
+    only, none that has its answer, failed ones too."""
     # The steps that found segments are in progress until those are stored:
     # they beat while the passes after them, and what follows, run.
     steps = PassSteps(client, item.id)
+    short_circuit = FINISHED_STATUSES if retry else SHORT_CIRCUIT
     with _heartbeat(steps, steps.held, _heartbeat_seconds()):
         result = analyze_one(item, client=client, steps=steps, patient=patient,
-                             short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
+                             short_circuit=TERMINAL_STATUSES if again else short_circuit)
     # (the chapters were written by their step, before it said so; a pass
     # that did not run the step, or could not read the header, leaves the
     # catalog's as they are)
@@ -713,6 +729,9 @@ def run_event_consumer(
         waited: dict[tuple[int, int, bytes], float] = {}
         # How often in a row a disk that is there failed each one's reads.
         failed_reads = media.Moments()
+        # Those whose pass lacks the picture only (_NoPictureYet): it runs
+        # again for them, whatever their steps say.
+        again: set[tuple[int, int, bytes]] = set()
         while not stop.is_set():
             msg = consumer.poll(1.0)
             if msg is None:
@@ -732,11 +751,15 @@ def run_event_consumer(
                         waited.get(place, 0.0) >= SERVER_ERROR_WAIT_SECONDS):
                     _handle_message(consumer, producer, client, msg, produce_topic,
                                     produce_step, stop, owed, pictures,
-                                    patient=not failed_reads.spent(place))
+                                    patient=not failed_reads.spent(place),
+                                    again=place in again)
                 waited.pop(place, None)
                 failed_reads.over(place)
-            except media.NotReady:
+                again.discard(place)
+            except media.NotReady as e:
                 # The log and the metrics say the wait, once for the disk.
+                if isinstance(e, _NoPictureYet):
+                    again.add(place)
                 failed_reads.over(place)
                 waits.hold(place, kafka.parse_item_id(msg.value()), beaten)
                 kafka.rewind(consumer, msg)
@@ -857,6 +880,7 @@ def _handle_message(
     pictures: Callable[[ClaimedItem], Any] | None = None,
     *,
     patient: bool = True,
+    again: bool = False,
 ) -> None:
     """Process one consumed message end-to-end, committing its offset
     exactly once when done (success, skip, or handled failure). Errors
@@ -875,7 +899,7 @@ def _handle_message(
     if rest is None:
         rest = owed[place] = _work(
             client, msg.value(), item_id, produce_topic, produce_step, stop, pictures,
-            patient=patient)
+            patient=patient, again=again)
     try:
         then = rest(producer)
     except (Unavailable, kafka.Undelivered):
@@ -900,6 +924,7 @@ def _work(
     pictures: Callable[[ClaimedItem], Any] | None,
     *,
     patient: bool = True,
+    again: bool = False,
 ) -> Owed:
     """Do a message's work, the analysis, and return what is left of it
     before the commit. Raises Unavailable while the catalog can't say what
@@ -916,7 +941,7 @@ def _work(
             return _nothing_left
 
         steps = client.get_steps(item.id)
-        finished = retry and not _unfinished(steps)
+        finished = retry and not again and not _unfinished(steps)
         if finished and steps.get(produce_step) not in (None, "pending"):
             # The catalog retried passes that have finished since (a run
             # the reaper took for dead reported its end after all), and the
@@ -929,11 +954,11 @@ def _work(
         # already fully analyzed, but still emit the next event so the
         # pipeline advances. A retry has unfinished passes: it runs them.
         result = AnalyzeResult(segments=None, chapters=None)  # no pass
-        if finished or (not retry and _already_analyzed(steps)):
+        if finished or (not retry and not again and _already_analyzed(steps)):
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
             try:
-                result = _process_item(item, client, retry=retry, patient=patient)
+                result = _process_item(item, client, retry=retry, patient=patient, again=again)
             except FileNotFoundError as e:
                 media.require(item.path)
                 return _failed(client, item.id, f"file missing: {e}")
