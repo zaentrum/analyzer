@@ -27,7 +27,7 @@ from analyzer.pipelines import captions, scan
 FFPROBE = os.environ.get("CAPTIONS_FFPROBE") or ""
 FFMPEG = os.environ.get("CAPTIONS_FFMPEG") or ""
 MAKER = os.environ.get("CAPTIONS_TEST_FFMPEG") or FFMPEG
-REFERENCE_SHA256 = "71254e16976de8070a361fe4f1af79e7318f765d1438b32e84f818a8a0ae363f"
+REFERENCE_SHA256 = "42ed8650f9f856e5671574de0543e81ff0b9d5e6c981c2c96407f223e67cf5a3"
 HERE = Path(__file__).parent
 
 
@@ -92,12 +92,13 @@ def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> N
         *(f"h264-{x}.mkv" for x in scan_clips.SEI),
         *(f"mpeg2-{x}.mpg" for x in scan_clips.USER_DATA),
         "mpeg1-dvd.mpg", "hevc-prefix.mkv", "hevc-suffix.mkv", "av1-a53.mkv",
-        "h264-before-a-key.mkv", "h264-last.ts",
+        "h264-before-a-key.mkv", "h264-last.ts", "h264-last.m2ts",
     }  # fmt: skip
     whole = {n for n, x in said.items() if x == "none"}
     assert whole >= {
-        "h264.mkv", "h264.mp4", "h264.mov", "h264.ts", "h264.avi", "hevc.mkv", "hevc.mp4",
-        "hevc.ts", "mpeg2.mkv", "mpeg2.ts", "mpeg2.mpg", "mpeg1.mpg", "mpeg1.mkv",
+        "h264.mkv", "h264.mp4", "h264.mov", "h264.ts", "h264.m2ts", "h264.avi", "hevc.mkv",
+        "hevc.mp4", "hevc.ts", "film.ts", "reordered.ts",
+        "mpeg2.mkv", "mpeg2.ts", "mpeg2.mpg", "mpeg1.mpg", "mpeg1.mkv",
         "av1.mkv", "av1.mp4", "film.mkv", "film.mp4", "font.mkv", "edited.mp4", "pq.mkv",
         *(f"no-h264-{x}.mkv" for x in scan_clips.NO_SEI),
         *(f"no-mpeg2-{x}.mpg" for x in scan_clips.NO_USER_DATA),
@@ -115,17 +116,21 @@ def test_what_is_no_file_is_recorded_as_nothing(tmp_path, on_path) -> None:
         assert got.record is None and got.error.startswith("no file to read")
 
 
-def ends_early(tmp_path: Path, monkeypatch, tool: str, where: str, short: Path) -> dict[str, str]:
-    """The tools, for the reference by the PATH too, of which one (tool) finds
-    the end of the file at that of short, in the runs its arguments have where
-    of: a disk that says so too early, and no error."""
+COPY, LIST, LOOK = "framecrc", "packet=size,pos", "-show_frames"
+NOT_TO_THE_END = "the packets of its picture aren't told to the end of its transport stream"
+
+
+def ends_early(tmp_path: Path, monkeypatch, runs: tuple[str, ...], short: Path) -> dict[str, str]:
+    """The tools, for the reference by the PATH too, that find the end of the
+    file at that of short, in those runs (each a word of its arguments): a
+    disk that says so too early, and no error."""
     folder, real = tmp_path / "early", {"ffprobe": FFPROBE, "ffmpeg": FFMPEG}
     folder.mkdir()
     for name, path in real.items():
         run = folder / name
         run.write_text(
             f"#!{sys.executable}\nimport os, sys\na = sys.argv[1:]\n"
-            f"if {name == tool} and {where!r} in a:\n"
+            f"if any(x in a for x in {runs!r}):\n"
             f"    a = [{str(short)!r} if x.startswith('/dev/fd/') else x for x in a]\n"
             f"os.execv({path!r}, [{path!r}, *a])\n"
         )
@@ -135,22 +140,31 @@ def ends_early(tmp_path: Path, monkeypatch, tool: str, where: str, short: Path) 
 
 
 @real
-@pytest.mark.parametrize(("clip", "tool", "where", "pictures", "why"), [
+@pytest.mark.parametrize("kind", ["ts", "m2ts"])
+@pytest.mark.parametrize(("clip", "runs", "picture", "more", "why"), [
     # captions in its last picture alone, which ffmpeg never sees
-    ("h264-last.ts", "ffmpeg", "framecrc", -1, "ffmpeg read 49 packets of "),
-    ("h264.ts", "ffprobe", "packet=size,pos", -1, "ffmpeg read 50 packets of "),
-    ("h264.ts", "ffprobe", "-show_frames", 3, "the read of its first frame got 3 packets, not 48"),
-], ids=["ffmpeg", "second reader", "first frame"])  # fmt: skip
+    ("h264-last", (COPY,), -1, 0, "ffmpeg read 49 packets of "),
+    ("h264", (LIST,), -1, 0, "ffmpeg read 50 packets of "),
+    ("h264", (LOOK,), 3, 0, "the read of its first frame got 3 packets, not 48"),
+    # one bad place of the disk ends both readers, or all of them, there: they agree
+    ("h264-last", (COPY, LIST), -1, 0, NOT_TO_THE_END),
+    ("h264-last", (COPY, LIST, LOOK), -1, 0, NOT_TO_THE_END),
+    # and behind the first transport packet of the last picture
+    ("h264", (COPY, LIST), -1, 1, NOT_TO_THE_END),
+], ids=["ffmpeg", "second reader", "first frame", "both", "all", "both in a picture"])  # fmt: skip
 def test_a_reader_that_finds_the_end_too_early_leaves_no_whole_scan(
-    clips, tmp_path, monkeypatch, clip, tool, where, pictures, why
+    clips, tmp_path, monkeypatch, kind, clip, runs, picture, more, why
 ) -> None:
-    data = clips[clip].read_bytes()
+    clip, step = f"{clip}.{kind}", {"ts": 188, "m2ts": 192}[kind]
+    data, [film] = clips[clip].read_bytes(), rec.ffprobe(str(clips[clip]))["streams"]
     # where each picture starts: the transport packets of its stream that start a unit
-    starts = [n for n in range(0, len(data), 188) if data[n + 1 : n + 3] == b"\x41\x00"]
+    begins = (0x4000 | int(film["id"], 16)).to_bytes(2, "big")
+    starts = [n for n in range(0, len(data), step)
+              if data[n + step - 187 : n + step - 185] == begins]  # fmt: skip
     assert len(starts) == 50
     short = tmp_path / "short.ts"
-    short.write_bytes(data[: starts[pictures]])
-    tools = ends_early(tmp_path, monkeypatch, tool, where, short)
+    short.write_bytes(data[: starts[picture] + more * step])
+    tools = ends_early(tmp_path, monkeypatch, runs, short)
     got = ours(clips[clip], **tools)
     assert got.record == theirs(clips[clip])
     assert got.record == {"form": 4, "codec": "h264", "complete": False, "captions": False}

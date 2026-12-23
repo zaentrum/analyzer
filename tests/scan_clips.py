@@ -174,6 +174,8 @@ def make(folder: Path, ffmpeg: str) -> dict[str, Path]:
     held("h264-before-a-key.mkv", raw, "-copyinkf")
     raw.write_bytes(spliced(h264, sei, H264, len(slices) - 1, len(slices)))
     held("h264-last.ts", raw)
+    held("h264-last.m2ts", raw)  # as a disc has it: four bytes before each packet
+    held("h264.m2ts", raws["h264"])
 
     # films: with a sound, a cover, chapters, an attached font, tracks beside
     cover = folder / "cover.png"

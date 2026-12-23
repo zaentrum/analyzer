@@ -432,6 +432,116 @@ def test_a_file_that_is_not_hashed_to_its_size_is_no_whole_scan(tools, monkeypat
     assert e.value.storage and out["scan"] == CUT
 
 
+def element(kind: str, body: bytes) -> bytes:
+    """A Matroska element, its size in eight bytes."""
+    return bytes.fromhex(kind) + (len(body) | 1 << 56).to_bytes(8, "big") + body
+
+
+def film_with(more: bytes) -> bytes:
+    """FILM with more behind what its segment holds."""
+    return FILM[:9] + (len(FILM) - 10 + len(more) | 1 << 56).to_bytes(8, "big") + FILM[10:] + more
+
+
+# what no packet and no probe shows: 200 KiB in a tag, chapters behind the clusters
+TAG = element("1254c367", element("7373", element("63c0", b"") + element(
+    "67c8", element("45a3", b"X") + element("4485", b"x" * (200 << 10)))))  # fmt: skip
+MARKS = element("1043a770", element("45b9", b"".join(
+    element("b6", element("73c4", bytes([n])) + element("91", (n * 10**9).to_bytes(8, "big")))
+    for n in range(1, 5))))  # fmt: skip
+
+
+@pytest.mark.parametrize(("walk", "more", "tells"), [
+    ("contents_end", TAG, (False, 0)), ("chapters_in", MARKS, (True, 4)),
+])  # fmt: skip
+def test_a_walk_a_read_of_which_ends_early_is_no_whole_scan(
+    tools, monkeypatch, walk, more, tells
+) -> None:
+    """A disk that says the file ends where it doesn't, in one read of the walk
+    through it: what the file hides would be seen by nobody."""
+    tools.file.write_bytes(film_with(more))
+    size, real = tools.file.stat().st_size, getattr(rec, walk)
+    count, short = [0], [0]  # which read of the walk it is, and which one gives nothing
+
+    def walked(f: Any, *args: Any) -> Any:
+        file = f.f if isinstance(f, rec.WholeReads) else f
+        whole, file.f = file.f, Ends(file.f)
+        try:
+            return real(f, *args)
+        finally:
+            file.f = whole
+
+    class Ends:
+        def __init__(self, f: Any) -> None:
+            self.whole = f
+            count[0] = 0
+
+        def read(self, n: int = -1) -> bytes:
+            count[0] += 1
+            return b"" if count[0] == short[0] else self.whole.read(n)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self.whole, name)
+
+    monkeypatch.setattr(rec, walk, walked)
+    r = here(tools, monkeypatch)["scan"]
+    assert r["complete"] and (r.get("endsAt") == size, r["chapters"]) == tells
+    reads = count[0]
+    assert reads > 3
+    for n in range(1, reads + 1):
+        short[0] = n
+        with pytest.raises(scan_child.Cut, match="its file could not be read: 0 bytes of") as e:
+            here(tools, monkeypatch)
+        assert e.value.storage
+
+
+TS = "mpegts"
+
+
+def unit(size: int, pid: int = 0x100) -> bytes:
+    """The transport packets of a unit of size bytes: a head of 9, then them."""
+    body, out = b"\0\0\1\xe0\0\0\x80\0\0" + b"x" * size, b""
+    for n in range(0, len(body), 184):
+        part = body[n : n + 184]
+        room = 184 - len(part)
+        fill = bytes([room - 1]) + (b"\0" + b"\xff" * (room - 2) if room > 1 else b"")
+        out += bytes([0x47, (n == 0) << 6 | pid >> 8, pid & 255, 0x30 if room else 0x10])
+        out += (fill if room else b"") + part
+    return out
+
+
+def test_a_transport_stream_is_told_to_its_last_packet(tools) -> None:
+    """One bad place of the disk ends both readers there, and they agree: the
+    bytes read for the hash say whether the picture goes on behind it."""
+    streams = [{**PROBE["streams"][0], "id": "0x100"}]
+    film = {"format": {**PROBE["format"], "format_name": TS}, "streams": streams}
+    tools.file.write_bytes(unit(1000) * 20)
+    each = len(unit(1000))
+
+    def told(n: int, rows: list[str], of: Any = film) -> scan.PacketScan:
+        """Of n packets of 1000 bytes that both readers see, listed as rows."""
+        tools.ffmpeg(b"x" * 1000 * n, listed(n, 1000))
+        return tools.probe(of, body=f"rows = {rows!r}").scan()
+
+    def rows(n: int) -> list[str]:
+        return [f"1000,{i * each}" for i in range(n)]
+
+    s = told(20, rows(20))
+    assert s.record["complete"] and s.record["packets"] == 20 and s.error is None
+    # the last place in the file, wherever it is listed, and what is listed from there on
+    late = [*rows(20)[:17], rows(20)[19], *rows(20)[17:19]]
+    unplaced = [*rows(19), "1000,N/A"]
+    ends = "the packets of its picture aren't told to the end of its transport stream"
+    for n, listing, of in (
+        (19, rows(19), film),  # both ended a picture early
+        (20, late, film),  # the packets listed behind it are more than there are
+        (20, ["1000,N/A"] * 20, film),
+        (20, rows(20), {**film, "streams": PROBE["streams"]}),  # a picture without a number
+    ):
+        s = told(n, listing, of)
+        assert (s.record, s.error, s.storage) == (CUT, ends, False)
+    assert told(20, unplaced).record["complete"]  # one packet of two units, as two fields are
+
+
 def failing(walk: Any, broken: list) -> Any:
     def run(*args: Any, **kw: Any) -> Any:
         broken.append(True)

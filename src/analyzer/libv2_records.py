@@ -145,7 +145,7 @@ import array, collections, copy, datetime, hashlib, itertools, json, os, re, shu
 # again. And a scan says where what it read ends only after a look at an MP4's tables and where they say its samples lie, at a Matroska
 # file's tracks and its tags' binaries and at an AVI's index, and says how many chapters a Matroska file holds and what the first frame
 # says of its light (form 4 of the plan's scan). 18: a scan of a picture's packets is complete only where two readers saw as many of them, of
-# as many bytes, where the read of its first frame got all it asked for, and where the file's bytes were hashed to its size; and a file whose
+# as many bytes, and a transport stream has none behind the last, where the read of its first frame and each of the walk through the file got all it asked for, and where the file's bytes were hashed to its size; and a file whose
 # change time is another after a read than before it is another file, for a scan and for windows (caption_scan, file_identity). The shape of
 # a scan, its form and the plan are those of 17.
 LIBV2_RECORDS = 18
@@ -697,12 +697,38 @@ def riff_end(f, size):
     return end if end and unseen <= UNSEEN_MAX else None
 
 
+class WholeReads:
+    """The open file f of size bytes, each read of which gives all it is asked for, or all there is up to size: OSError where one gives
+    less. A disk that says a file ends where it doesn't would let a walk take an element for the last one."""
+
+    def __init__(self, f, size):
+        self.f, self.size = f, size
+
+    def seek(self, at):
+        return self.f.seek(at)
+
+    def read(self, n):
+        at = self.f.tell()
+        got = self.f.read(n)
+        if len(got) < min(n, self.size - at):
+            raise OSError(f"{len(got)} bytes of {n} at {at}, in a file of {self.size}")
+        return got
+
+
 class TransportPackets:
     """The packets of a transport stream, told from its bytes as they are read (take, in their order): whether they are
     packets to the last one, and how many bytes of what they carry are of no stream its probe lists. The tables' own
-    numbers (below 32), the maps of the first table of programmes, and stuffing are none's."""
+    numbers (below 32), the maps of the first table of programmes, and stuffing are none's.
 
-    def __init__(self, probe):
+    With the picture's stream v and last, the place of the last packet a reader lists and the bytes of the packets from it on (packets_again),
+    it tells too whether that reader came to the end of the picture (to_the_last): two readers one disk cuts at one place agree."""
+
+    def __init__(self, probe, v=None, last=(None, 0)):
+        self.at, self.head, (self.place, self.due) = 0, 0, last
+        try:
+            self.pid = int(str((v or {}).get("id")), 16)
+        except ValueError:
+            self.pid = self.place = None
         self.rest, self.step, self.first, self.sound, self.of = b"", None, 0, True, collections.Counter()
         self.known = {0x1fff}
         for st in (probe or {}).get("streams") or []:
@@ -726,6 +752,35 @@ class TransportPackets:
         at = lambda i: body[self.first + i::self.step]  # noqa: E731
         self.sound = at(0).count(0x47) == whole // self.step
         self.of.update(zip(at(1), at(2), (c & 0x10 for c in at(3))))
+        self.at += whole
+        if self.place is not None and self.due >= 0:
+            self.due_in(body, self.at - whole)
+
+    def due_in(self, body, at):
+        """Takes what the picture's packets in body, which starts at the byte at, carry of its stream from the last listed place on off what is
+        due from there, until that is less than nothing. A demuxer's place is 188 bytes and the packet's step before the end of its 188."""
+        begin = self.place - at + self.step - 188 - self.first
+        if begin % self.step:
+            self.place = None
+            return
+        for i in range(max(0, begin), len(body), self.step):
+            p = body[i + self.first:i + self.first + 188]
+            if (p[1] & 0x1f) << 8 | p[2] != self.pid:
+                continue
+            start = 4 + (1 + p[4] if p[3] & 0x20 else 0) if p[3] & 0x10 else 188
+            if p[1] & 0x40:  # a unit starts: its head is 9 bytes, and as many more as the last of those says
+                self.head = 9 + p[start + 8] if start + 8 < 188 else 1 << 20
+            skipped = min(self.head, max(0, 188 - start))
+            self.head -= skipped
+            self.due -= max(0, 188 - start - skipped)
+            if self.due < 0:
+                return
+
+    def to_the_last(self):
+        """Whether the stream carries of the picture, from the last place listed on, exactly the bytes of the packets listed from there on:
+        no unit of it lies behind them, and the last is whole. Two fields may come in a unit each and be one packet. False where that can't be
+        told: no place was listed, or the bytes are no packets of a transport stream from the first on."""
+        return bool(self.step and self.sound and self.place is not None and self.due == 0)
 
     def maps(self, data):
         """Takes the numbers of the programmes' maps from the first table of programmes in data."""
@@ -1363,7 +1418,8 @@ def first_frame(opened, v):
 def packets_again(opened, v, reads, until):
     """Every packet of the picture v of an open file (Opened) as a second reader sees them, none decoded, in a read of the file of its
     own: (how many, their bytes, whether reads, those of the first frame (first_frame), were whole: each got as many packets as it asked
-    for, or all there are, and every one of them is one of these, of its size and at its place). None where the read failed. An MP4's edit list hides none
+    for, or all there are, and every one of them is one of these, of its size and at its place), and (the last place one is listed at, None
+    where none is; the bytes of the packets from that one on). None where the read failed. An MP4's edit list hides none
     of them, as in the scan. It runs under the scan's bounds, to until at most; past one it raises CaptionsTimeout."""
     fd, bounds = opened.file.fileno(), CAPTION_SCAN["bounds"]
     opened.file.seek(0)  # /dev/fd may share the place the file is read at
@@ -1374,7 +1430,7 @@ def packets_again(opened, v, reads, until):
                              preexec_fn=lambda: read_bounds(bounds))
     except (OSError, subprocess.SubprocessError):
         return None
-    moved, sound, packets, total = threading.Event(), True, 0, 0
+    moved, sound, packets, total, place, since = threading.Event(), True, 0, 0, None, 0
     missing = {x for _, got in reads for x in got}
     stalled = watched(p, moved, until)
     with p.stdout:
@@ -1384,7 +1440,9 @@ def packets_again(opened, v, reads, until):
             if m is None:
                 sound = sound and not line.strip()
                 continue
-            packets, total = packets + 1, total + int(m.group(1))
+            packets, total, since = packets + 1, total + int(m.group(1)), since + int(m.group(1))
+            if m.group(2) != b"N/A" and (place is None or int(m.group(2)) > place):
+                place, since = int(m.group(2)), int(m.group(1))
             if missing:
                 missing.discard((int(m.group(1)), "None" if m.group(2) == b"N/A" else m.group(2).decode("ascii")))
     code = p.wait(timeout=60)
@@ -1394,7 +1452,7 @@ def packets_again(opened, v, reads, until):
                               f"or was not done after {bounds['timeoutS']} s")
     if code != 0 or not sound:
         return None
-    return packets, total, not missing and all(len(got) == min(asked, packets) for asked, got in reads)
+    return (packets, total, not missing and all(len(got) == min(asked, packets) for asked, got in reads)), (place, since)
 
 
 def watched(p, moved, until):
@@ -1871,8 +1929,10 @@ def caption_scan(path, probe):
     packet that carries one, and the scan ends there. complete is true only where ffmpeg, stopping at the first
     error (-xerror), exited 0 and said nothing, its listing could be read whole, names the codec the probe gives and
     counts exactly the bytes it handed on; where a second reader of the file, ffprobe, lists as many packets of as many bytes
-    (packets_again), for a disk that says a file ends where it doesn't ends a reader without an error; where what was read
-    for the first frame is whole by that listing; where the file was hashed to its size; and where the file is the same after all of it as before (file_identity); packets and span ({start, end}: the first presentation
+    (packets_again), for a disk that says a file ends where it doesn't ends a reader without an error; where a transport stream carries nothing of the
+    picture behind the last packet listed (TransportPackets), for one disk may end both there; where what was read
+    for the first frame is whole by that listing; where each read of the walk through the file (contents_end, chapters_in) gave what it
+    asked for (WholeReads); where the file was hashed to its size; and where the file is the same after all of it as before (file_identity); packets and span ({start, end}: the first presentation
     time to the last one's end, on the file's own timeline) are kept of such a scan alone, for the gate to hold it
     to the file's length by (scan_tells_none). A scan that ended otherwise is complete false: it tells nothing.
 
@@ -1988,21 +2048,23 @@ def scan_open(original, path, probe, v, codec):
             and seen["codec"] == codec and not any(r.is_alive() for r in readers):
         opened = Opened(path, original, name)
         first = first_frame(opened, v)
-        if first is None or packets_again(opened, v, first[1], until) != (seen["packets"], total, True):
+        again = packets_again(opened, v, first[1], until) if first else None
+        if again is None or again[0] != (seen["packets"], total, True):
             return {v["index"]: scan}
-        stream = TransportPackets(probe) if name == "mpegts" else None
+        stream = TransportPackets(probe, v, again[1]) if name == "mpegts" else None
         try:
             whole = sha256_of(original, until, stream and stream.take)
             to_its_end = original.tell() == before[2]
         except TimeoutError:
             raise CaptionsTimeout(f"{path} was not read whole after {bounds['timeoutS']} s") from None
         try:
-            more = {"endsAt": stream.end(before[2]) if stream else contents_end(original, name, before[2], probe),
-                    "chapters": chapters_in(original, before[2]) if name == CONTAINERS[0] else None,
+            walked = WholeReads(original, before[2])
+            more = {"endsAt": stream.end(before[2]) if stream else contents_end(walked, name, before[2], probe),
+                    "chapters": chapters_in(walked, before[2]) if name == CONTAINERS[0] else None,
                     "firstFrame": first[0]}
         except OSError:
-            more = {}
-        if whole is not None and to_its_end and file_identity(original) == before:
+            return {v["index"]: scan}
+        if whole is not None and to_its_end and (stream is None or stream.to_the_last()) and file_identity(original) == before:
             scan.update(complete=True, packets=seen["packets"],
                         span={"start": round(seen["start"], 3), "end": round(seen["end"], 3)},
                         hdr10plus=light, sizeBytes=before[2], qh1=before[4], sha256=whole,

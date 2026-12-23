@@ -813,9 +813,16 @@ what its path names by then:
    file ends where it doesn't ends a reader without an error, and ffprobe ends
    so on an error of the disk too. What it says on stderr counts for nothing
    where all of that is so: it has words for files that are well;
-5. the sha256 of the whole file, read to its size; where the film ends in it
-   (`endsAt`); a Matroska file's `chapters`;
-6. its size, times (the ctime too, which nothing sets back), inode and qh1
+5. the sha256 of the whole file, read to its size. One bad place of a disk ends
+   both readers at the same byte, and they agree; so of a transport stream the
+   bytes read for the hash say too whether the picture goes on behind the last
+   packet ffprobe listed: from its place on they have to carry exactly the
+   bytes listed from there on. Where that can't be counted, as where the last
+   unit begins in the middle of a picture, the scan is not complete;
+6. where the film ends in the file (`endsAt`), and a Matroska file's
+   `chapters`, by a walk through its parts of which each read has to give all
+   it asked for;
+7. its size, times (the ctime too, which nothing sets back), inode and qh1
    again: the same, or the scan is none. A file renamed, linked or given other
    rights meanwhile counts as changed too, and is scanned again.
 
@@ -829,9 +836,12 @@ are cut, damaged, joined and padded, and readers that find the end too early)
 and wants the same record of each, and wants the reference's deletion check to
 take a report of a film without captions.
 
-Beyond the reference, a scan that is not complete says why, and an error of a
-read of the file always ends it: where the reference can't read where the film
-ends or its chapters, it leaves them out and calls the scan complete.
+Beyond the reference, a scan that is not complete says why. What neither sees:
+a disk that gives other bytes of the same sizes without an error, and a change
+a network share tells late. Of an MP4 or an AVI whose two readers both end at
+the same byte a scan can be complete with packets missing: the deletion check
+holds its `packets` to the container's own count, which the head of an AVI may
+give too low.
 
 A scan runs in a process of its own at nice 10 (`pipelines/scan_child.py`), so
 the consumer and the health endpoint never wait for it, and one that hangs on

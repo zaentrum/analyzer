@@ -258,7 +258,7 @@ def first_frame(
 
 def packets_again(
     file: File, name: str, index: int, ffprobe: str, listed: Listing, looks: list[Look]
-) -> None:
+) -> tuple[int | None, int]:
     """Hold ffmpeg's packets and those of the looks at the first frame to a
     second reader's: ffprobe lists every packet of the picture, none decoded,
     in a read of the file of its own. Cut where it lists another number of
@@ -266,7 +266,9 @@ def packets_again(
     are, or one that is none of these: a disk that says a file ends where it
     doesn't ends a reader without an error. It runs under the scan's bounds,
     as ffmpeg does. What it says is no reason of its own (it has words for
-    files that are well), only told with one."""
+    files that are well), only told with one. The place of the packet it lists
+    furthest in the file (None where it knows none), and the bytes of those
+    from its line on: by them the end of a transport stream is told."""
     p = subprocess.Popen(
         [ffprobe, "-v", "error", "-threads", str(PLAN["bounds"]["threads"]),
          *every(name), *form(name), "-select_streams", str(index),
@@ -275,12 +277,16 @@ def packets_again(
     )  # fmt: skip
     said, hears = heard(p)
     sound, packets, total = True, 0, 0
+    place, since = None, 0
     missing = {x for look in looks for x in look.got}
     for line in p.stdout:  # type: ignore[union-attr]
         file.beat()
         if m := _AGAIN.match(line):
-            packets, total = packets + 1, total + int(m[1])
-            missing.discard((int(m[1]), "None" if m[2] == b"N/A" else m[2].decode("ascii")))
+            size, at = int(m[1]), None if m[2] == b"N/A" else int(m[2])
+            packets, total, since = packets + 1, total + size, since + size
+            if at is not None and (place is None or at > place):
+                place, since = at, size
+            missing.discard((size, str(at)))
         elif line.strip():
             sound = False
     p.stdout.close()  # type: ignore[union-attr]
@@ -299,6 +305,7 @@ def packets_again(
     if missing:
         raise Cut("the read of its first frame got packets the file does not list",
                   looks[-1].said)  # fmt: skip
+    return place, since
 
 
 def every(name: str) -> list[str]:
@@ -436,18 +443,22 @@ def every_read(file: File, before: tuple, ffprobe: str, ffmpeg: str,
     if why:
         raise why
     frame, looks = first_frame(file, name, index, ffprobe)
-    packets_again(file, name, index, ffprobe, listed, looks)
+    last = packets_again(file, name, index, ffprobe, listed, looks)
     size = before[2]
-    stream = rec.TransportPackets(probe) if name == "mpegts" else None
+    stream = rec.TransportPackets(probe, picture, last) if name == "mpegts" else None
     whole = rec.sha256_of(file, None, stream and stream.take)
     read = file.tell()
     file.check()
     if whole is None or read != size:
         raise Cut(f"{read} of its {size} bytes could be read", storage=True)
+    if stream and not stream.to_the_last():
+        # one bad place of a disk ends both readers there, and they agree
+        raise Cut("the packets of its picture aren't told to the end of its transport stream")
+    walked = rec.WholeReads(file, size)
     try:
         more = {
-            "endsAt": stream.end(size) if stream else rec.contents_end(file, name, size, probe),
-            "chapters": rec.chapters_in(file, size) if name == rec.CONTAINERS[0] else None,
+            "endsAt": stream.end(size) if stream else rec.contents_end(walked, name, size, probe),
+            "chapters": rec.chapters_in(walked, size) if name == rec.CONTAINERS[0] else None,
             "firstFrame": frame,
         }
     except OSError as e:
