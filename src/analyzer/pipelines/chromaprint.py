@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 
 import structlog
 
+from .. import media
 from .length import probe
 
 log = structlog.get_logger(__name__)
@@ -195,24 +197,27 @@ def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
     ]
     fp_cmd = ["fpcalc", "-raw", "-json", "-length", f"{length:.2f}", "-"]
     try:
-        ff = subprocess.Popen(
-            ff_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        fp = subprocess.Popen(
-            fp_cmd, stdin=ff.stdout,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        # Close our handle to ffmpeg's stdout so it gets SIGPIPE when fpcalc exits.
-        if ff.stdout is not None:
-            ff.stdout.close()
-        try:
-            out, err = fp.communicate(timeout=180)
-        except subprocess.TimeoutExpired:
-            fp.kill()
-            ff.kill()
-            log.warning("chromaprint.fpcalc_timeout", path=path)
-            return []
-        ff.wait(timeout=30)
+        # ffmpeg's messages go to a file: nothing reads a pipe of them while
+        # fpcalc is waited for.
+        with tempfile.TemporaryFile() as said:
+            ff = subprocess.Popen(ff_cmd, stdout=subprocess.PIPE, stderr=said)
+            fp = subprocess.Popen(
+                fp_cmd, stdin=ff.stdout,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            # Close our handle to ffmpeg's stdout so it gets SIGPIPE when fpcalc exits.
+            if ff.stdout is not None:
+                ff.stdout.close()
+            try:
+                out, err = fp.communicate(timeout=180)
+            except subprocess.TimeoutExpired:
+                fp.kill()
+                ff.kill()
+                log.warning("chromaprint.fpcalc_timeout", path=path)
+                return []
+            ff.wait(timeout=30)
+            said.seek(0)
+            media.heard(path, said.read().decode("utf-8", "replace"))
     except FileNotFoundError as e:
         log.warning("chromaprint.binary_missing", missing=str(e))
         return []

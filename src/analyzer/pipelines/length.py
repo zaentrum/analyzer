@@ -17,6 +17,8 @@ import subprocess
 
 import structlog
 
+from .. import media
+
 log = structlog.get_logger(__name__)
 
 # No title's file is longer than a day: a header that says so is broken.
@@ -69,6 +71,7 @@ def probe(path: str) -> int | None:
     cmd = ["ffprobe", "-v", "error", "-show_entries", ENTRIES, "-of", "json", path]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
+        media.heard(path, r.stderr)
         probed = json.loads(r.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return None

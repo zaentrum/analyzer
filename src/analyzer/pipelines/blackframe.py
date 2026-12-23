@@ -16,6 +16,8 @@ import subprocess
 
 import structlog
 
+from .. import media
+
 log = structlog.get_logger(__name__)
 
 # ffmpeg writes lines like:
@@ -52,6 +54,7 @@ def detect(path: str, duration_ms: int | None) -> list[dict]:
     except subprocess.TimeoutExpired:
         log.warning("blackframe.timeout", path=path)
         return []
+    media.heard(path, result.stderr)  # half a scan is not "no black"
 
     # blackdetect writes to stderr.
     segments: list[dict] = []

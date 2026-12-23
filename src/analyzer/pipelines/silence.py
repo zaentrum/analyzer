@@ -15,6 +15,8 @@ import subprocess
 
 import structlog
 
+from .. import media
+
 log = structlog.get_logger(__name__)
 
 # ffmpeg writes pairs of lines:
@@ -79,6 +81,7 @@ def _scan_window(path: str, start_s: float, end_s: float) -> list[tuple[float, f
     except subprocess.TimeoutExpired:
         log.warning("silence.timeout", path=path)
         return []
+    media.heard(path, result.stderr)  # half a scan is not "no silence"
 
     pending_start: float | None = None
     out: list[tuple[float, float]] = []

@@ -28,6 +28,8 @@ from dataclasses import dataclass
 
 import structlog
 
+from .. import media
+
 log = structlog.get_logger(__name__)
 
 
@@ -153,6 +155,7 @@ def _extract_cues(path: str) -> list[Cue]:
     except subprocess.TimeoutExpired:
         log.warning("subtitles.extract_timeout", path=path)
         return []
+    media.heard(path, result.stderr)
     if result.returncode != 0:
         log.warning(
             "subtitles.extract_failed",
@@ -173,8 +176,12 @@ def _first_text_subtitle_stream(path: str) -> int | None:
             timeout=30,
             check=True,
         )
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+    except subprocess.CalledProcessError as e:
+        media.heard(path, e.stderr)
         return None
+    except subprocess.TimeoutExpired:
+        return None
+    media.heard(path, result.stderr)
     try:
         streams = json.loads(result.stdout).get("streams", [])
     except json.JSONDecodeError:
