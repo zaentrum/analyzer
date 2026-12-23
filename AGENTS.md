@@ -65,7 +65,8 @@ pytest -q
   the broker a fake (`tests/test_redelivery.py`, `tests/test_pictures.py`,
   `tests/test_chapter_backfill.py`, `tests/test_delivery.py` with a broker that refuses and
   a catalog that is away; `tests/test_shutdown.py` runs `main` with its server and its
-  consumer replaced).
+  consumer replaced; `tests/test_disk_away.py` a disk of the originals that is away, its
+  errors made up and a hang one that waits for the test).
 - The image's ffprobe is Ubuntu 22.04's 4.4, whose header reads differ from newer ones'; run
   the chapter tests with it too.
 
@@ -91,8 +92,9 @@ of the others: `KAFKA_GROUP_ID`, `CONSUME_TOPIC`, `PRODUCE_TOPIC`, `KAFKA_SECURI
 `PICTURE_BACKFILL`, `CHAPTER_BACKFILL`, `CAPTIONS_BACKFILL` and `TIDB_ENABLED` set to
 `false` turn each off; `CAPTIONS_FFPROBE` names the captions ffprobe and
 `CAPTIONS_READ_TIMEOUT_S` bounds a captions read as a whole (1800 s; each ffprobe run of it 180 s,
-fixed). Port
-8080 serves `/healthz`, `/readyz` (whether the consumer thread is alive) and
+fixed). `MEDIA_ROOTS` names the originals' roots, to wait for a disk that is away
+([README](README.md#the-originals-disk); empty: off). Port
+8080 serves `/healthz`, `/readyz` (whether the consumer thread is alive), `/metrics` and
 `/api/package/{item_id}`. Without a broker or a catalog it starts all the same, answers both
 probes and logs each failed connection. No mock server or recorded answers ship; the tests'
 fake catalog and broker stand in for them.
@@ -105,8 +107,9 @@ fake catalog and broker stand in for them.
   which otherwise holds how ffmpeg's messages are read; `tests/test_subtitles.py` and
   `tests/test_keyframe.py` hold only the parsing and the pure logic, not the ffmpeg runs.
 - `tidb` calls an external API; its tests answer through a mock transport, never the network.
-- The per-item CMAF packager (`packager.py`, shaka-packager, `/api/package/{item_id}`) and the
-  HTTP server in `main.py` have no test.
+- The per-item CMAF packager (`packager.py`, shaka-packager) has no test, and of the HTTP
+  server in `main.py` only the wait for a disk is held (health, metrics, a packaging that
+  waits).
 - No test talks to a real broker or catalog, or fetches an OIDC token.
 - No test runs on a GPU or in the image, which only `image.yml` builds, on `main`, on tags
   and when started by hand.

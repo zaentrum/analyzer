@@ -1052,11 +1052,49 @@ A message is committed once its work is in: the segments written and
 Step and chapter writes made during the analysis are not repeated: a step
 the catalog missed stays `in_progress` there until its reaper retries it.
 
+## The originals' disk
+
+`MEDIA_ROOTS` names where the originals are: absolute paths, separated by
+`:`, one for the library and one for each further volume (empty by default:
+a file that is not there fails its title). Name the folder the files are
+under, not a folder above it that holds more than them.
+
+A root is **not ready** when it is missing, empty, or answers with `ESTALE`,
+`ENOTCONN` or `EIO`, or does not answer a look in 10 s. A look reads one
+entry of the root, on a thread that is left to itself where it hangs, one a
+root. A file missing under a root that is ready is gone, and fails its title
+as before; so does a file under none of the roots. Only a title looks at its
+root, so an installation whose library is empty waits for nothing.
+
+While a title's root is not ready:
+
+- its message stays uncommitted and is read again every 10 s, so it goes on
+  by itself once the disk is back;
+- its unfinished steps are reported `in_progress` when the wait begins and
+  every 10 minutes (`STEP_HEARTBEAT_SECONDS`) from then on, which uses no
+  attempt; a failed step is left to the catalog;
+- the chapter, captions and picture backfills give their claim back and claim
+  no more until that root is ready again;
+- one log line says it began (`media.waiting`, with the root and the reason)
+  and one that it ended (`media.back`, with the seconds); `/healthz` stays
+  200 and lists what is waited for under `waiting`; `/metrics` has
+  `analyzer_media_waiting{reason}` and `analyzer_media_waits_total{reason}`,
+  the reason one of `missing`, `empty`, `stale`, `disconnected`, `io_error`,
+  `no_answer`.
+
+A disk can go in the middle of a read, so the root is looked at again before
+a result or a failure is recorded: nothing found on a disk that went is no
+"none". A read the disk failed although the root is ready (ffmpeg or ffprobe
+say `Input/output error`, `Stale file handle` or `not connected` of the file)
+is made again, three times in a row at most; then it counts as any failed
+read.
+
 ## Layout
 
 ```
 src/analyzer/main.py              # entry point (uvicorn /healthz + /readyz side-car to worker loop)
 src/analyzer/worker.py            # claim/process loop
+src/analyzer/media.py             # the originals' disk: whether a root is ready, and the wait for it
 src/analyzer/pictures.py          # the picture worker: the analyze pass's titles, then the backfill's
 src/analyzer/chapter_backfill.py  # the chapter backfill: the chapters of the titles that miss theirs
 src/analyzer/captions_backfill.py # the captions backfill: the closed captions of the originals
