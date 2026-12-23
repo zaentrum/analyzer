@@ -110,7 +110,7 @@ class Broker:
     def taken(self) -> list[str]:
         return [item for _kind, item in self.did("taken")]
 
-    def subscribe(self, _topics: list[str]) -> None:
+    def subscribe(self, _topics: list[str], **_callbacks: object) -> None:
         pass
 
     def poll(self, _timeout: float) -> Message | None:

@@ -71,7 +71,7 @@ class Broker:
         self.produced: list[tuple[str, dict]] = []
         self.reports: list = []  # the delivery reports flush() gives
 
-    def subscribe(self, _topics: list[str]) -> None:
+    def subscribe(self, _topics: list[str], **_callbacks: object) -> None:
         pass
 
     def poll(self, _timeout: float) -> Message | None:

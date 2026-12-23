@@ -15,6 +15,8 @@ A step that found segments is reported done only once they are stored, so
 one that crashed in between runs again.
 While the broker refuses, or the catalog can't be reached, the message
 stays uncommitted and comes again; what is done already isn't done again.
+So too while the disk of a title's original is not there (media), its steps
+reported in progress meanwhile.
 Rework is safe because the katalog (item_id, step) unique index + the
 per-pipeline step-status short-circuit make a second pass a no-op, and a
 pass that skips passes keeps the segments they found. A retry the catalog
@@ -34,7 +36,7 @@ import httpx
 import structlog
 from confluent_kafka import Consumer, Producer
 
-from . import kafka
+from . import kafka, media
 from .katalog import ClaimedItem, KatalogClient, NotRecorded, ServerError, Unavailable
 from .pipelines import (
     blackframe,
@@ -196,6 +198,7 @@ def analyze_one(
     *,
     short_circuit: frozenset[str] | None = None,
     steps: PassSteps | None = None,
+    patient: bool = True,
 ) -> AnalyzeResult:
     """Run every per-file pipeline against `item.path` and return both
     the fused skippable-segments list (TIDB vocabulary) and the raw
@@ -208,8 +211,16 @@ def analyze_one(
     the file's head + tail and asks katalog for sibling episodes of the
     same season; the longest fingerprint match across siblings localises
     the recurring intro / credit-roll. Movies skip that pass since they
-    have no siblings."""
+    have no siblings.
+
+    Raises media.NotReady where the disk of the file (or of a sibling that is
+    to be compared) is not there, also in the middle of the pass: what a
+    detector made of it then is nothing, not "none". So media.Interrupted
+    where a detector says the disk failed its read; not patient (it did so
+    again and again while the disk is there), that detector's step fails."""
+    media.require(item.path)
     if not os.path.exists(item.path):
+        media.require(item.path)  # gone between the two looks, or the file
         log.warning("analyze.missing_file", item_id=item.id, path=item.path)
         raise FileNotFoundError(item.path)
 
@@ -225,13 +236,22 @@ def analyze_one(
     chapter_result = chapters.detect(item.path, item.duration_ms)
     chapter_segments = chapter_result.segments
     chapter_atoms    = chapter_result.chapters
+    media.require(item.path)
+    if patient and not chapter_result.ok:
+        media.heard(item.path, chapter_result.error)
 
     # The file's length, measured once: every rule about the title's end goes
     # by it, the catalog's runtime only where it can't be measured.
-    duration_ms = length.of(
-        item.path, chapter_result.read.length_ms if chapter_result.read else None,
-        item.duration_ms, item_id=item.id,
-    )
+    try:
+        duration_ms = length.of(
+            item.path, chapter_result.read.length_ms if chapter_result.read else None,
+            item.duration_ms, item_id=item.id,
+        )
+    except media.Interrupted:
+        if patient:
+            raise
+        duration_ms = item.duration_ms
+    media.require(item.path)
 
     # A file of several episodes is as long as all of them, but the community's
     # times (tidb) are one episode's: for them the catalog's runtime stays the
@@ -290,23 +310,6 @@ def analyze_one(
         ("blackframe", lambda: blackframe.detect(item.path, duration_ms)),
         ("silence",    lambda: silence.detect(item.path, duration_ms)),
     ]
-    siblings_error: str | None = None
-    if item.type == "episode" and client is not None:
-        siblings = []
-        try:
-            siblings = client.siblings(item.id, limit=5)
-        except Unavailable:
-            raise  # unknown, not none: no pass until the catalog answers
-        except Exception as e:
-            siblings_error = str(e)[:200]
-            log.warning("chromaprint.siblings_failed", item_id=item.id, error=siblings_error)
-        if siblings:
-            sibling_paths = [s.path for s in siblings if os.path.exists(s.path)]
-            pipelines.append((
-                "chromaprint",
-                lambda: chromaprint.detect(item.path, duration_ms, sibling_paths),
-            ))
-
     # Skip pipelines whose step has already been answered by a previous
     # pass — `done` (someone wrote the result) or `not_applicable` (the
     # tidb_first short-circuit told us TIDB already covers this item);
@@ -318,6 +321,29 @@ def analyze_one(
         pre_existing_status = client.get_steps(item.id)
     if short_circuit is None:
         short_circuit = SHORT_CIRCUIT
+
+    siblings_error: str | None = None
+    others: list[str] = []  # the siblings' files chromaprint compares with
+    if item.type == "episode" and client is not None:
+        siblings = []
+        try:
+            siblings = client.siblings(item.id, limit=5)
+        except Unavailable:
+            raise  # unknown, not none: no pass until the catalog answers
+        except Exception as e:
+            siblings_error = str(e)[:200]
+            log.warning("chromaprint.siblings_failed", item_id=item.id, error=siblings_error)
+        if siblings:
+            # A sibling on a disk that is away is no sibling less: the
+            # step would say there is nothing to compare with.
+            if pre_existing_status.get("chromaprint") not in short_circuit - {"done"}:
+                others = [s.path for s in siblings]
+                media.require(*others)
+            sibling_paths = [s.path for s in siblings if os.path.exists(s.path)]
+            pipelines.append((
+                "chromaprint",
+                lambda: chromaprint.detect(item.path, duration_ms, sibling_paths),
+            ))
 
     # A chromaprint step that waits for a run (a retry claimed it, a run
     # died, a run failed) which this pass can't make — the episode has no
@@ -371,6 +397,8 @@ def analyze_one(
             t0 = time.monotonic()
             with _heartbeat(steps, (name,), beat_every):
                 sig = run()
+                # a disk that went meanwhile makes this no result
+                media.require(item.path, *(others if name == "chromaprint" else ()))
                 if name == "chapter":
                     # The chapters first, then the step: a done or skipped
                     # chapter step says the catalog holds what the header
@@ -410,6 +438,9 @@ def analyze_one(
                 else:
                     client.upsert_step(item.id, name, step_status, details=details)
         except Exception as e:
+            if _of_the_disk(e, patient):
+                raise
+            media.require(item.path)  # the disk's failure, not the pipeline's
             log.exception("pipeline.failed", pipeline=name, item_id=item.id, error=str(e)[:300])
             signals.append((name, []))
             if client is not None:
@@ -419,7 +450,7 @@ def analyze_one(
                     client.report_chapters_failed(item.id, chapter_result.report(item.path))
                 steps.known.discard(name)  # its retry's claim sets it pending
                 client.upsert_step(item.id, name, "failed", error=str(e)[:300])
-    fused = _fuse(item, signals, kept, duration_ms)
+    fused = _fuse(item, signals, kept, duration_ms, patient=patient, others=others)
 
     # Self-thumbnail fallback: for an item TMDB/fanart had no image for, extract a
     # representative keyframe (avoiding intro/credits + black frames, from the
@@ -447,6 +478,9 @@ def _fuse(
     signals: list[tuple[str, list[dict]]],
     kept: list[tuple[str, Callable[[], list[dict]]]],
     duration_ms: int | None,
+    *,
+    patient: bool = True,
+    others: list[str] | None = None,
 ) -> list[dict] | None:
     """The item's segments from what this pass's pipelines found, or None to
     leave the catalog's as they are.
@@ -475,7 +509,10 @@ def _fuse(
         for name, run in kept:
             try:
                 found = run()
+                media.require(item.path, *((others or []) if name == "chromaprint" else ()))
             except Exception as e:
+                if _of_the_disk(e, patient):
+                    raise
                 log.warning("segments.kept", item_id=item.id, reason=f"{name} failed",
                             error=str(e)[:300])
                 return None
@@ -568,8 +605,14 @@ def _already_analyzed(steps: dict[str, str]) -> bool:
     return all(steps.get(name) in TERMINAL_STATUSES for name in names)
 
 
+def _of_the_disk(error: Exception, patient: bool) -> bool:
+    """Whether an error ends the pass for the disk's sake: the message is
+    waited with, and no step is failed for it."""
+    return isinstance(error, media.NotReady) or (patient and isinstance(error, media.Interrupted))
+
+
 def _process_item(
-    item: ClaimedItem, client: KatalogClient, *, retry: bool = False,
+    item: ClaimedItem, client: KatalogClient, *, retry: bool = False, patient: bool = True,
 ) -> AnalyzeResult:
     """Run the per-item analysis and return what it found, the segments to
     write among it (None: the catalog's stay). Raises on an unrecoverable
@@ -579,7 +622,7 @@ def _process_item(
     # they beat while the passes after them, and what follows, run.
     steps = PassSteps(client, item.id)
     with _heartbeat(steps, steps.held, _heartbeat_seconds()):
-        result = analyze_one(item, client=client, steps=steps,
+        result = analyze_one(item, client=client, steps=steps, patient=patient,
                              short_circuit=FINISHED_STATUSES if retry else SHORT_CIRCUIT)
     # (the chapters were written by their step, before it said so; a pass
     # that did not run the step, or could not read the header, leaves the
@@ -632,6 +675,12 @@ def run_event_consumer(
       6. The title goes to the picture worker (not on a retry), which
          never holds the next message up.
 
+    A title whose disk is not there (media.NotReady) is not failed: its
+    message stays uncommitted, its steps are reported in progress (_Waits),
+    and it comes again until the disk is back. So once more, a few times at
+    most in a row, a pass whose read a disk that is there failed
+    (media.Interrupted).
+
     A broker that does not take the event (kafka.Undelivered, after a
     round of tries) and a catalog that cannot answer or has not recorded a
     failure (Unavailable) leave the message uncommitted: it is rewound and
@@ -642,10 +691,12 @@ def run_event_consumer(
     """
     consumer: Consumer | None = None
     producer: Producer | None = None
+    waits = _Waits(client, _heartbeat_seconds())
     try:
         producer = kafka.build_producer(brokers, security_protocol)
         consumer = kafka.build_consumer(brokers, group_id, security_protocol)
-        consumer.subscribe([consume_topic])
+        # A partition taken away takes its waiting message with it.
+        consumer.subscribe([consume_topic], on_revoke=lambda *_: waits.clear())
         log.info(
             "consumer.started",
             brokers=brokers,
@@ -660,6 +711,8 @@ def run_event_consumer(
         owed: dict[tuple[int, int, bytes], Owed] = {}
         # How long each was waited with over a server error.
         waited: dict[tuple[int, int, bytes], float] = {}
+        # How often in a row a disk that is there failed each one's reads.
+        failed_reads = media.Moments()
         while not stop.is_set():
             msg = consumer.poll(1.0)
             if msg is None:
@@ -673,12 +726,27 @@ def run_event_consumer(
                 continue
 
             place = _place(msg)
+            beaten = waits.take(place)  # no beat of its wait beside a pass
             try:
                 with client.server_errors_refused(
                         waited.get(place, 0.0) >= SERVER_ERROR_WAIT_SECONDS):
                     _handle_message(consumer, producer, client, msg, produce_topic,
-                                    produce_step, stop, owed, pictures)
+                                    produce_step, stop, owed, pictures,
+                                    patient=not failed_reads.spent(place))
                 waited.pop(place, None)
+                failed_reads.over(place)
+            except media.NotReady:
+                # The log and the metrics say the wait, once for the disk.
+                failed_reads.over(place)
+                waits.hold(place, kafka.parse_item_id(msg.value()), beaten)
+                kafka.rewind(consumer, msg)
+                stop.wait(media.LOOK_EVERY_S)
+            except media.Interrupted as e:
+                failed_reads.add(place)
+                log.warning("consumer.read_failed_by_disk",
+                            item_id=kafka.parse_item_id(msg.value()), said=e.said)
+                kafka.rewind(consumer, msg)
+                stop.wait(media.LOOK_EVERY_S)
             except kafka.Undelivered as e:
                 # Not a failure of the item: its steps stand as reported.
                 log.error("consumer.handover_undelivered",
@@ -703,6 +771,7 @@ def run_event_consumer(
         log.exception("consumer.fatal", error=str(e)[:300])
         raise
     finally:
+        waits.close()
         if producer is not None:
             try:
                 # short: with a stop's SEND_STOP_SECONDS before it, inside
@@ -720,6 +789,62 @@ def _place(msg: Any) -> tuple[int, int, bytes]:
     return msg.partition(), msg.offset(), msg.value()
 
 
+class _Waits:
+    """The messages that wait for a disk. The unfinished steps of each one's
+    title are reported in progress, as a running step's are, when its wait
+    begins and every `every` seconds at most from then on, so the catalog
+    takes none for dead and sends none again. A thread of its own keeps that
+    up while another partition's title is analyzed. A message in hand is not
+    held (take): no beat beside its pass."""
+
+    def __init__(self, client: KatalogClient, every: float) -> None:
+        self._client, self._every = client, every
+        # by message: its item, and when its steps were last reported
+        self._held: dict[tuple[int, int, bytes], tuple[str, float | None]] = {}
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._keep, name="waiting", daemon=True)
+        self._thread.start()
+
+    def take(self, place: tuple[int, int, bytes]) -> float | None:
+        """Stop holding a message; when its steps were last reported."""
+        with self._lock:
+            return self._held.pop(place, (None, None))[1]
+
+    def hold(self, place: tuple[int, int, bytes], item_id: str, beaten: float | None) -> None:
+        with self._lock:
+            self._held[place] = (item_id, self._beat(item_id, beaten))
+
+    def clear(self) -> None:
+        with self._lock:
+            self._held.clear()
+
+    def close(self) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    def _keep(self) -> None:
+        while not self._stop.wait(self._every / 10):
+            with self._lock:
+                for place, (item_id, beaten) in list(self._held.items()):
+                    self._held[place] = (item_id, self._beat(item_id, beaten))
+
+    def _beat(self, item_id: str, beaten: float | None) -> float | None:
+        """Report the steps that wait in progress, when that is due. A step
+        finished is left, and so is a failed one: the catalog retries it."""
+        if beaten is not None and time.monotonic() - beaten < self._every * 0.9:
+            return beaten
+        try:
+            steps = self._client.get_steps(item_id)
+            for step in _unfinished(steps):
+                if steps.get(step) != "failed":
+                    self._client.upsert_step(item_id, step, "in_progress")
+        except (Unavailable, httpx.HTTPStatusError) as e:
+            log.warning("pipeline.heartbeat_skipped", item_id=item_id, reason=str(e)[:200])
+            return beaten
+        return time.monotonic()
+
+
 def _handle_message(
     consumer: Consumer,
     producer: Producer,
@@ -730,12 +855,15 @@ def _handle_message(
     stop: threading.Event,
     owed: dict[tuple[int, int, bytes], Owed],
     pictures: Callable[[ClaimedItem], Any] | None = None,
+    *,
+    patient: bool = True,
 ) -> None:
     """Process one consumed message end-to-end, committing its offset
     exactly once when done (success, skip, or handled failure). Errors
     are contained so one bad item can't kill the loop. Raises Unavailable
     or kafka.Undelivered, nothing committed, with what is left of the
-    message in `owed`."""
+    message in `owed`; media.NotReady or media.Interrupted, nothing
+    committed and nothing kept, where the title's disk is in the way."""
     item_id = kafka.parse_item_id(msg.value())
     if item_id is None:
         log.warning("consumer.malformed", value=str(msg.value())[:200])
@@ -746,7 +874,8 @@ def _handle_message(
     rest = owed.get(place)
     if rest is None:
         rest = owed[place] = _work(
-            client, msg.value(), item_id, produce_topic, produce_step, stop, pictures)
+            client, msg.value(), item_id, produce_topic, produce_step, stop, pictures,
+            patient=patient)
     try:
         then = rest(producer)
     except (Unavailable, kafka.Undelivered):
@@ -769,12 +898,17 @@ def _work(
     produce_step: str,
     stop: threading.Event,
     pictures: Callable[[ClaimedItem], Any] | None,
+    *,
+    patient: bool = True,
 ) -> Owed:
     """Do a message's work, the analysis, and return what is left of it
     before the commit. Raises Unavailable while the catalog can't say what
-    there is to do: nothing has been decoded or written then."""
+    there is to do: nothing has been decoded or written then. Raises
+    media.NotReady or media.Interrupted where the title's disk is in the way
+    of the pass (analyze_one): a title is not failed for that."""
     retry = kafka.is_retry(kafka.parse_envelope(value))
     t0 = time.monotonic()
+    item = None
     try:
         item = client.get_item(item_id)
         if item is None:
@@ -799,15 +933,18 @@ def _work(
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
             try:
-                result = _process_item(item, client, retry=retry)
+                result = _process_item(item, client, retry=retry, patient=patient)
             except FileNotFoundError as e:
+                media.require(item.path)
                 return _failed(client, item.id, f"file missing: {e}")
-    except Unavailable:
+    except (Unavailable, media.NotReady, media.Interrupted):
         raise
     except Exception as e:
         # Unrecoverable per-item error: mark failed and commit so we don't
         # spin on a poison item. The katalog step rows already carry the
         # per-pipeline failures analyze_one recorded.
+        if item is not None:
+            media.require(item.path)  # the disk's failure, not the title's
         log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
         return _failed(client, item_id, str(e))
 
