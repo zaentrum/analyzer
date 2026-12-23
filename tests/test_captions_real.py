@@ -387,8 +387,8 @@ def test_the_backfill_reads_an_original_to_the_json_it_sends(clips) -> None:
     name = captions.probe(FFPROBE).name
     assert [(path, set(body), set(body["original"])) for path, body in puts] == [
         ("/api/captions/sources/s1", {"token", "original"},
-         {"captionWindows", "duration", "span", "gop", "sizeBytes", "ffprobe", "captionStreams",
-          "offList"}),
+         {"captionWindows", "duration", "span", "gop", "sizeBytes", "qh1", "ffprobe",
+          "captionStreams", "offList"}),
         # (its clock is held before its keyframes are listed: no gop said)
         ("/api/captions/sources/s2", {"token", "original"},
          {"error", "ffprobe", "sizeBytes", "captionStreams", "offList"}),

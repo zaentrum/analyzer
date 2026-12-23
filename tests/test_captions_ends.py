@@ -122,7 +122,7 @@ def test_a_picture_that_ends_before_the_sound_is_read_to_its_own_end(
     assert "-select_streams" not in tail
     # the message is the one the catalog reads, nothing new in it
     assert set(_captions_read(r)) == {"captionWindows", "duration", "span", "ffprobe",
-                                      "sizeBytes", "captionStreams", "offList", "gop"}
+                                      "sizeBytes", "qh1", "captionStreams", "offList", "gop"}
 
 
 @pytest.mark.parametrize(("streams", "packets", "record"), [

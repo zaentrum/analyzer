@@ -42,7 +42,7 @@ class Catalog:
         self.answers: list[int] = []  # what it answers the next reports, in turn, first
 
     def claim_captions(
-        self, worker: str, limit: int = 1, timeout: float | None = None
+        self, worker: str, limit: int = 1, timeout: float | None = None, scan: bool = False
     ) -> CaptionsClaim | None:
         self.asked.append((worker, limit, timeout))
         claim = self.claims.pop(0) if self.claims else idle("done", 3600)
@@ -814,7 +814,9 @@ def test_a_read_that_breaks_is_reported_failed(monkeypatch) -> None:
         raise RuntimeError("boom")
 
     monkeypatch.setattr(captions, "read", broke)
-    monkeypatch.setattr(captions, "probe", lambda p: captions.Probe(p, line=PROBE, release="7.1.5"))
+    monkeypatch.setattr(
+        captions, "probe", lambda p, tool="ffprobe": captions.Probe(p, line=PROBE, release="7.1.5")
+    )
     catalog = Catalog(claim(job()))
     backfill(catalog).claim_once()
     [(_j, r)] = catalog.put
