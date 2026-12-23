@@ -452,7 +452,7 @@ MARKS = element("1043a770", element("45b9", b"".join(
 
 @pytest.mark.parametrize(("walk", "more", "tells"), [
     ("contents_end", TAG, (False, 0)), ("chapters_in", MARKS, (True, 4)),
-])  # fmt: skip
+], ids=["a tag", "chapters"])  # fmt: skip
 def test_a_walk_a_read_of_which_ends_early_is_no_whole_scan(
     tools, monkeypatch, walk, more, tells
 ) -> None:
@@ -503,10 +503,25 @@ def unit(size: int, pid: int = 0x100) -> bytes:
     for n in range(0, len(body), 184):
         part = body[n : n + 184]
         room = 184 - len(part)
-        fill = bytes([room - 1]) + (b"\0" + b"\xff" * (room - 2) if room > 1 else b"")
+        fill = (bytes([max(room - 1, 0)]) + b"\0" + b"\xff" * room)[:room]
         out += bytes([0x47, (n == 0) << 6 | pid >> 8, pid & 255, 0x30 if room else 0x10])
-        out += (fill if room else b"") + part
+        out += fill + part
     return out
+
+
+@pytest.mark.parametrize(("rows", "last"), [
+    (["5,0", "7,188"], (188, 7)),
+    # those listed late, and those without a place, are behind it too
+    (["5,0", "7,188", "3,N/A", "4,100"], (188, 14)),
+    (["5,N/A", "4,N/A"], (None, 9)),
+], ids=["in order", "late", "no place"])  # fmt: skip
+def test_the_second_reader_says_where_the_last_packet_lies(tools, monkeypatch, rows, last) -> None:
+    beat, listing = scan_child.Beat(), scan_child.Listing()
+    monkeypatch.setattr(beat, "line", lambda body: None)
+    listing.packets, listing.bytes = len(rows), sum(int(x.split(",")[0]) for x in rows)
+    tools.probe(body=f"rows = {rows!r}")
+    file, ffprobe = scan_child.File(str(tools.file), beat), str(tools.dir / "ffprobe")
+    assert scan_child.packets_again(file, TS, 0, ffprobe, listing, []) == last
 
 
 def test_a_transport_stream_is_told_to_its_last_packet(tools) -> None:
@@ -520,7 +535,8 @@ def test_a_transport_stream_is_told_to_its_last_packet(tools) -> None:
     def told(n: int, rows: list[str], of: Any = film) -> scan.PacketScan:
         """Of n packets of 1000 bytes that both readers see, listed as rows."""
         tools.ffmpeg(b"x" * 1000 * n, listed(n, 1000))
-        return tools.probe(of, body=f"rows = {rows!r}").scan()
+        looked = "if LOOK: rows = [x.replace('N/A', 'None') for x in rows]"  # its JSON has none
+        return tools.probe(of, body=f"rows = {rows!r}\n{looked}").scan()
 
     def rows(n: int) -> list[str]:
         return [f"1000,{i * each}" for i in range(n)]
