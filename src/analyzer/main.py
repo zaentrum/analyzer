@@ -81,6 +81,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _handle_sigterm)
     signal.signal(signal.SIGINT, _handle_sigterm)
 
+    media.warn_ignored()  # an entry of MEDIA_ROOTS that is not looked at
     # A wait for a disk ends, and is said to, though nobody asks any more.
     threading.Thread(
         target=media.watch, args=(stop,), daemon=True, name="analyzer-media"
@@ -225,7 +226,7 @@ def main() -> int:
 
     @app.get("/metrics", response_class=PlainTextResponse)
     def metrics() -> str:
-        return media.metrics()
+        return media.metrics("analyzer")
 
     @app.get("/readyz")
     def readyz() -> dict:

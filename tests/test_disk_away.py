@@ -49,6 +49,7 @@ def fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """No wait left over from another test, and no root unless a test sets one."""
     monkeypatch.delenv("MEDIA_ROOTS", raising=False)
     monkeypatch.setattr(media, "_looks", {})
+    monkeypatch.setattr(media, "_hung", {})
     monkeypatch.setattr(media, "_waiting", {})
     monkeypatch.setattr(media, "_waits", dict.fromkeys(media.REASONS, 0))
     yield
@@ -178,22 +179,79 @@ def test_without_a_root_nothing_is_looked_at(
     media.heard(str(tmp_path / "a.mkv"), f"{tmp_path}/a.mkv: Input/output error")
 
 
-def test_a_look_reads_one_entry_of_the_root_alone(
+def test_a_look_reads_the_root_up_to_its_first_content_alone(
     disk: Disk, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     asked: list[str] = []
     taken: list[str] = []
 
+    class Entry:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            taken.append(name)
+
     class Entries:
-        def __enter__(self) -> Iterator[str]:
-            return (taken.append(name) or name for name in ("a", "b", "c"))
+        def __enter__(self) -> Iterator[Entry]:
+            return (Entry(name) for name in (".a", "lost+found", "a", "b", "c"))
 
         def __exit__(self, *_exc: object) -> None:
             pass
 
     monkeypatch.setattr(media.os, "scandir", lambda p: asked.append(p) or Entries())
     assert media.look(str(disk.root)) is None
-    assert (asked, taken) == ([str(disk.root)], ["a"])
+    assert (asked, taken) == ([str(disk.root)], [".a", "lost+found", "a"])
+
+
+@pytest.mark.parametrize("name", [
+    ".snapshot", ".DS_Store", "lost+found", "@eaDir", "@Recycle", "#recycle",
+    "System Volume Information",
+])
+def test_a_root_that_holds_only_what_a_system_puts_there_is_empty(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str
+) -> None:
+    root = tmp_path / "volume"
+    (root / name).mkdir(parents=True)
+    monkeypatch.setenv("MEDIA_ROOTS", str(root))
+    assert media.look(str(root)) == "empty"
+    (root / "show").mkdir()
+    assert media.look(str(root)) is None
+
+
+@pytest.mark.parametrize("code, why", [
+    (errno.ETIMEDOUT, "no_answer"),
+    (errno.EHOSTDOWN, "disconnected"),
+    (errno.EHOSTUNREACH, "disconnected"),
+    (errno.ENODEV, "disconnected"),
+    (errno.ENXIO, "disconnected"),
+    (errno.EACCES, None),
+])
+def test_what_a_root_answers_says_whether_it_is_waited_for(
+    disk: Disk, code: int, why: str | None
+) -> None:
+    disk.failing = code
+    assert media.look(str(disk.root)) == why
+
+
+def test_a_root_that_may_not_be_read_fails_its_missing_file_as_before(
+    loop: Loop, disk: Disk
+) -> None:
+    disk.failing = errno.EACCES
+    disk.clip.unlink()
+    broker = loop.broker()
+    loop.run(broker)
+    assert broker.stop.waited == [] and broker.committed() == [0]
+    assert [f.startswith("file missing:") for f in loop.catalog.failures()] == [True]
+
+
+def test_an_entry_that_is_no_absolute_path_is_warned_of(
+    monkeypatch: pytest.MonkeyPatch, disk: Disk
+) -> None:
+    monkeypatch.setenv("MEDIA_ROOTS", os.pathsep.join([str(disk.root), "media", "~/media", ""]))
+    with capture_logs() as logs:
+        media.warn_ignored()
+    assert [(e["event"], e["log_level"], e["entry"]) for e in logs] == [
+        ("media.root_ignored", "warning", "media"),
+        ("media.root_ignored", "warning", "~/media")]
 
 
 def test_a_look_that_does_not_answer_is_given_up_and_none_is_started_beside_it(
@@ -213,6 +271,94 @@ def test_a_look_that_does_not_answer_is_given_up_and_none_is_started_beside_it(
         assert time.monotonic() < deadline
 
 
+def test_a_disk_that_answers_again_is_noticed_beside_a_look_that_never_returns(
+    disk: Disk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # wide apart, so that a busy machine decides nothing
+    monkeypatch.setattr(media, "LOOK_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(media, "LOOK_ANEW_S", 1.0)
+    disk.hang = hung = threading.Event()
+    try:
+        assert media.look(str(disk.root)) == "no_answer"
+        disk.hang = None  # what is asked from now on is answered
+        assert (media.look(str(disk.root)), disk.looks) == ("no_answer", 1)
+        time.sleep(0.2)
+        assert (media.look(str(disk.root)), disk.looks) == (None, 2)
+    finally:
+        hung.set()
+
+
+def test_no_root_has_more_than_two_looks_that_hang(
+    disk: Disk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(media, "LOOK_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(media, "LOOK_ANEW_S", 0.1)
+    disk.hang = threading.Event()
+    try:
+        for _ in range(4):
+            assert media.look(str(disk.root)) == "no_answer"
+            time.sleep(0.1)
+        assert disk.looks == 2
+    finally:
+        disk.hang.set()
+
+
+@pytest.mark.parametrize("said", [
+    "Connection timed out", "Operation timed out", "Host is down", "No route to host",
+    "No such device", "No such device or address", "Device not configured",
+    "Operation not supported by device",
+])
+def test_a_read_that_says_the_disk_is_away_is_no_result(disk: Disk, said: str) -> None:
+    with pytest.raises(media.Interrupted):
+        media.heard(str(disk.clip), f"[in#0/matroska,webm @ 0x1] Error during demuxing: {said}")
+
+
+OUT = "/var/out/title"
+
+
+@pytest.mark.parametrize("line", [
+    "av_interleaved_write_frame(): Input/output error",
+    "[out#0/mp4 @ 0x1] Error writing trailer: Input/output error",
+    "[out#0/mp4 @ 0x1] Error closing file: Input/output error",
+    "[vost#0:0/libx264 @ 0x1] Error submitting a packet to the muxer: Input/output error",
+    "[mp4 @ 0x1] Unable to write the header: Stale file handle",
+    "Error opening output files: Input/output error",
+    "[AVHWDeviceContext @ 0x1] Failed to open the device: No such device",
+    "Device creation failed: -19 (No such device).",
+    "[vf#0:0 @ 0x1] Error sending frames to consumers: Operation timed out",
+    "[vf#0:0 @ 0x1] Task finished with error code: -5 (Input/output error)",
+    "[af#0:1 @ 0x1] Terminating thread with return code -5 (Input/output error)",
+    f"{OUT}/x.partial: Stale file handle",
+])
+def test_what_a_tool_says_of_its_own_writing_is_no_loss_of_the_original(
+    disk: Disk, line: str
+) -> None:
+    path = str(disk.clip)
+    assert media.said_lost(path, line, outputs=(OUT,)) is None
+    media.heard(path, line, outputs=(OUT,))
+    # a read's own line beside it counts, though it does not name the file
+    read = "[matroska,webm @ 0x2] Read error: Input/output error"
+    assert media.said_lost(path, f"{line}\n{read}", outputs=(OUT,)) == read
+    assert not media.Moments().lost("key", path, line, outputs=(OUT,))
+
+
+def test_the_originals_own_name_is_no_word_about_an_output(disk: Disk) -> None:
+    path = str(disk.root / "hwaccel pipe: muxer.mkv")
+    line = f"{path}: Input/output error"
+    # an output folder that the original lies in as well
+    assert media.said_lost(path, line, outputs=(str(disk.root), "-", "")) == line
+
+
+def test_the_metrics_are_named_by_who_asks(disk: Disk) -> None:
+    disk.empty()
+    media.check(str(disk.root))
+    text = media.metrics("packager")
+    assert 'packager_media_waiting{reason="empty"} 1\n' in text
+    assert 'packager_media_waits_total{reason="empty"} 1\n' in text
+    code = Path(media.__file__).read_text(encoding="utf-8")
+    assert "analyzer" not in text + code
+
+
 def test_the_wait_is_said_once_when_it_starts_and_once_when_it_ends(disk: Disk) -> None:
     disk.empty()
     with capture_logs() as logs:
@@ -223,7 +369,7 @@ def test_the_wait_is_said_once_when_it_starts_and_once_when_it_ends(disk: Disk) 
             media.check(str(disk.root))
     assert [(e["event"], e["reason"]) for e in logs] == [
         ("media.waiting", "empty"), ("media.back", "empty")]
-    text = media.metrics()
+    text = media.metrics("analyzer")
     assert 'analyzer_media_waits_total{reason="empty"} 1\n' in text
     assert 'analyzer_media_waiting{reason="empty"} 0\n' in text
     assert media.REASONS == (
