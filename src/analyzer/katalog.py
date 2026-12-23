@@ -89,7 +89,9 @@ class CaptionsJob:
     (packets, any value it gives; None: it names none - the read reads the
     plan's 48, and fails a claim that names another), the claim's token, and
     the length its source record says (duration_ms, its
-    container.durationMs: the read's span falls back on it)."""
+    container.durationMs: the read's span falls back on it), and whether the
+    catalog asks for the scan of every packet with it (scan: true alone asks,
+    anything else is an ordinary read)."""
 
     source_id: str
     path: str
@@ -97,6 +99,7 @@ class CaptionsJob:
     item_id: str | None = None
     packets: Any = None
     duration_ms: int | None = None
+    scan: bool = False
 
 
 @dataclass(frozen=True)
@@ -514,8 +517,15 @@ class KatalogClient:
     #   PUT /api/captions/sources/{sourceId}
     #     {"token", "original": READ}                    what the read found
     #     {"token", "released": true}                    given back unread
+    #   and, for the scan of every packet, which the catalog asks of one
+    #   original at a time (the README's "The scan of every packet" is that
+    #   contract; a catalog without it never asks, and is never sent any of it):
+    #     claim: {..., "scan": true} this worker can make one;
+    #     item:  {..., "scan": true} make it of this original
+    #     PUT {"token", "scanning": true}                it goes on
+    #     READ: "scan", "scanOf", "scanError"
     #   READ = {"captionWindows", "duration", "span", "gop", "ffprobe",
-    #           "sizeBytes", "captionStreams", "offList", "captionsKnown"?,
+    #           "sizeBytes", "qh1", "captionStreams", "offList", "captionsKnown"?,
     #           "reason"?}                               its windows
     #       "captionsKnown": false and "reason" ("hevc: needs the packets'
     #       signature") of a picture whose windows can't tell captions: HEVC
@@ -523,7 +533,9 @@ class KatalogClient:
     #       captionSignature releases it)
     #       or {"error", "ffprobe", "sizeBytes"?, "captionStreams"?, "offList"?,
     #           "gop"?}                                  a file it could not read
-    #       "sizeBytes" the size of the file read (where it was found),
+    #       "sizeBytes" the size of the file read (where it was found), and
+    #       "qh1" its qh1 (a source record's file.fixity.qh1), both of the open
+    #       file its windows were read of,
     #       "captionStreams" its streams of closed captions of their own and
     #       "offList" what is off the closed lists (where the header probe ran),
     #       "gop" the longest group of pictures among its picture's first 1200
@@ -576,10 +588,11 @@ class KatalogClient:
     # windows lie out of their places, miss one or decoded too few frames, as
     # a failed read, read again.
     def claim_captions(
-        self, worker: str, limit: int = 1, timeout: float | None = None
+        self, worker: str, limit: int = 1, timeout: float | None = None, scan: bool = False
     ) -> CaptionsClaim | None:
         """The captions backfill's next originals to read (POST
-        /api/captions/claim). None when the catalog has no captions backfill
+        /api/captions/claim); scan says this worker can make the scan of
+        every packet of one. None when the catalog has no captions backfill
         (404, an older one; 503, its migration missing) or fails. timeout is
         how long its answer is waited for (the client's own when None): a
         claim not answered by then raises ClaimTimedOut."""
@@ -587,7 +600,7 @@ class KatalogClient:
             resp = self._request(
                 "POST",
                 "/api/captions/claim",
-                json={"worker": worker, "limit": limit},
+                json={"worker": worker, "limit": limit, **({"scan": True} if scan else {})},
                 **({} if timeout is None else {"timeout": timeout}),
             )
         except httpx.TimeoutException as e:
@@ -627,7 +640,14 @@ class KatalogClient:
         Best-effort."""
         return _taken(self._put_captions(job, {"token": job.token, "released": True}))
 
-    def _put_captions(self, job: CaptionsJob, body: dict[str, Any]) -> int | None:
+    def hold_captions(self, job: CaptionsJob, timeout: float) -> int | None:
+        """Say that the scan of a handed-out original goes on, so its lease
+        begins again: the catalog's status (None: it could not be asked)."""
+        return self._put_captions(job, {"token": job.token, "scanning": True}, timeout)
+
+    def _put_captions(
+        self, job: CaptionsJob, body: dict[str, Any], timeout: float | None = None
+    ) -> int | None:
         try:
             # never a NaN or an Infinity on the wire
             content = json.dumps(body, allow_nan=False)
@@ -640,6 +660,7 @@ class KatalogClient:
                 f"/api/captions/sources/{job.source_id}",
                 content=content,
                 extra_headers={"Content-Type": "application/json"},
+                **({} if timeout is None else {"timeout": timeout}),
             )
         except Exception as e:
             log.warning("captions.put_exception", source_id=job.source_id, error=str(e)[:200])
@@ -900,6 +921,10 @@ def _captions_read(r: CaptionsRead) -> dict[str, Any]:
     head: dict[str, Any] = {}
     if r.file_size is not None:
         head["sizeBytes"] = r.file_size
+    # the qh1 of the file its windows were read of, the same before the first
+    # and after the last: what binds them to a file
+    if r.qh1 is not None:
+        head["qh1"] = r.qh1
     if r.caption_streams is not None:
         head |= {"captionStreams": r.caption_streams, "offList": list(r.off_list)}
     # the longest group of pictures among its picture's first packets, where
@@ -914,7 +939,17 @@ def _captions_read(r: CaptionsRead) -> dict[str, Any]:
     known = {} if r.captions_known else {"captionsKnown": False, "reason": r.reason}
     return {"captionWindows": [_caption_window(w) for w in r.windows], "duration": r.duration,
             **({"span": r.span} if r.span is not None else {}),
-            "ffprobe": r.probe, **head, **known}  # fmt: skip
+            "ffprobe": r.probe, **head, **known, **_packet_scan(r.scan)}  # fmt: skip
+
+
+def _packet_scan(s: Any) -> dict[str, Any]:
+    """The scan of every packet as a captions PUT carries it: its record as
+    the plan has it (scan), what it was made of (scanOf), and why it is not
+    complete (scanError)."""
+    if s is None:
+        return {}
+    return {k: v for k, v in (("scan", s.record), ("scanOf", s.of),
+                              ("scanError", s.error)) if v is not None}  # fmt: skip
 
 
 def _no_constant(constant: str) -> None:
@@ -965,6 +1000,7 @@ def _captions_claim(body: dict[str, Any]) -> CaptionsClaim:
                 item_id=str(it.get("itemId") or "") or None,
                 packets=packets,
                 duration_ms=duration_ms,
+                scan=it.get("scan") is True,
             )
         )
     retry: float | None

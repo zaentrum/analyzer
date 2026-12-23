@@ -25,24 +25,25 @@ python -m compileall src
 Python 3.11 or later (`requires-python` in `pyproject.toml`; `build.yml` builds with 3.11).
 At run time the detectors call `ffmpeg` and `ffprobe` from the PATH, `chromaprint` also
 `fpcalc`; the captions backfill alone runs the pipeline's ffprobe 7.1 (`CAPTIONS_FFPROBE`,
-`/opt/ffmpeg-7.1/bin/ffprobe` in the image), never the PATH's, and refuses any other. The
-image:
+`/opt/ffmpeg-7.1/bin/ffprobe` in the image), never the PATH's, and refuses any other; for a
+scan of every packet, which the catalog asks for, the `ffmpeg` beside it (`CAPTIONS_FFMPEG`).
+The image:
 
 ```sh
 docker build -t zaentrum/analyzer .
 ```
 
 It is based on `nvidia/cuda` (12.3 runtime, Ubuntu 22.04) and adds Ubuntu's ffmpeg,
-`libchromaprint-tools`, shaka-packager v3.4.2 and the static ffprobe 7.1.5 the captions
-backfill runs (`/opt/ffmpeg-7.1`, its archive's sha256 checked); `--build-arg BASE=<mirror>/` takes the
-base image from a mirror. `image.yml` builds and pushes it on `main`, on a tag `vX.Y.Z` and
-when started by hand.
+`libchromaprint-tools`, shaka-packager v3.4.2 and the static ffprobe and ffmpeg 7.1.5 the
+captions backfill runs (`/opt/ffmpeg-7.1`, its archive's sha256 checked);
+`--build-arg BASE=<mirror>/` takes the base image from a mirror. `image.yml` builds and
+pushes it on `main`, on a tag `vX.Y.Z` and when started by hand.
 
 ## Test
 
 `build.yml` installs `ffmpeg` and `mkvtoolnix` from apt, and the pipeline's ffmpeg and
 ffprobe 7.1.5 for the captions tests (the archive the image pins, its sha256 checked, off
-the PATH, named by `CAPTIONS_FFPROBE`), then runs:
+the PATH, named by `CAPTIONS_FFPROBE` and `CAPTIONS_FFMPEG`), then runs:
 
 ```sh
 pip install -e ".[dev]"
@@ -61,6 +62,13 @@ pytest -q
   as `tests/caption-windows.json` (pinned by its sha256), and `tests/test_captions_wire.py`
   holds what the captions backfill sends to `tests/captions-reports.json`, a fixture a test
   of the catalog's can take; `CAPTIONS_REPORTS_WRITE=1` writes it again.
+- `tests/test_scan_reference.py` runs the library schemas' own scan and the analyzer's over
+  files it makes (`tests/scan_clips.py`) and wants the same records: skipped without
+  `CAPTIONS_FFPROBE` and `CAPTIONS_FFMPEG`, both 7.1. Its reference is
+  `src/analyzer/libv2_records.py`, the schemas' `tools/libv2_records.py` byte for byte: never
+  edit it, take the schemas' newer one with the plan and move both pins. `tests/test_scan.py`
+  and `tests/test_captions_scan_backfill.py` hold the scan's bounds and its contract with the
+  catalog, with made-up tools.
 - The rest needs nothing installed. The catalog is a fake behind an httpx mock transport and
   the broker a fake (`tests/test_redelivery.py`, `tests/test_pictures.py`,
   `tests/test_chapter_backfill.py`, `tests/test_delivery.py` with a broker that refuses and
@@ -90,11 +98,11 @@ python -m analyzer.main
 of the others: `KAFKA_GROUP_ID`, `CONSUME_TOPIC`, `PRODUCE_TOPIC`, `KAFKA_SECURITY_PROTOCOL`
 (`PLAINTEXT`; a mounted `KAFKA_CERT_DIR` switches to mTLS). `PICTURE_AREA`,
 `PICTURE_BACKFILL`, `CHAPTER_BACKFILL`, `CAPTIONS_BACKFILL` and `TIDB_ENABLED` set to
-`false` turn each off; `CAPTIONS_FFPROBE` names the captions ffprobe and
-`CAPTIONS_READ_TIMEOUT_S` bounds a captions read as a whole (1800 s; each ffprobe run of it 180 s,
-fixed). `MEDIA_ROOTS` names the originals' roots, to wait for a disk that is away
-([README](README.md#the-originals-disk); empty: off). Port
-8080 serves `/healthz`, `/readyz` (whether the consumer thread is alive), `/metrics` and
+`false` turn each off; `CAPTIONS_FFPROBE` names the captions ffprobe, `CAPTIONS_FFMPEG` the
+ffmpeg of its packet scan, and `CAPTIONS_READ_TIMEOUT_S` bounds a captions read as a whole
+(1800 s; each ffprobe run of it 180 s, fixed). `MEDIA_ROOTS` names the originals' roots, to
+wait for a disk that is away ([README](README.md#the-originals-disk); empty: off). Port 8080
+serves `/healthz`, `/readyz` (whether the consumer thread is alive), `/metrics` and
 `/api/package/{item_id}`. Without a broker or a catalog it starts all the same, answers both
 probes and logs each failed connection. No mock server or recorded answers ship; the tests'
 fake catalog and broker stand in for them.

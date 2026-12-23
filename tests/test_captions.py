@@ -86,15 +86,16 @@ def test_the_read_s_runs_niced(fake_ffprobe, original) -> None:
     # the header probe of every stream; the start's 48 packets of the film's
     # stream; where the file says it ends, to the end or 5 s past the slack;
     # then each window and the packets from its seek to its place
-    assert ff.runs[0] == [*captions.header_args(), str(original)]
-    assert ff.runs[1] == [*captions.decode_args(48, None, 0), str(original)]
+    assert all(run[-1].startswith("/dev/fd/") for run in ff.runs)  # the one open file
+    assert ff.runs[0][:-1] == captions.header_args()
+    assert ff.runs[1][:-1] == captions.decode_args(48, None, 0)
     # where its span ends as its records state it, to a frame step, 0.5 s and 5 s past
-    assert ff.runs[2] == [*captions.end_args(600.0, 605.54, 0), str(original)]
+    assert ff.runs[2][:-1] == captions.end_args(600.0, 605.54, 0)
     # the first packets' times and keyframes, none decoded (the GOP: the
     # short-picture rule, the landing of a GOP of 0; a whole read's leading
     # pictures); the start's packets to its place
-    assert ff.runs[3] == [*captions.keys_args(0), str(original)]
-    assert ff.runs[4] == [*captions.list_args(0.0, 0), str(original)]
+    assert ff.runs[3][:-1] == captions.keys_args(0)
+    assert ff.runs[4][:-1] == captions.list_args(0.0, 0)
     assert [interval(run) for run in ff.runs[5:]] == [
         "60.000%+#48", "60.000%60.001", "180.000%+#48", "180.000%180.001",
         "300.000%+#48", "300.000%300.001", "420.000%+#48", "420.000%420.001",
@@ -545,12 +546,12 @@ def test_a_video_cut_inside_a_group_of_pictures_is_read_from_its_first_keyframe(
     w = r.windows[0]
     assert (w.start_packet, w.frames, w.start, w.error) == (99, 48, 3.96, None)
     first, keys, again, end = ff.runs[1:5]
-    assert first == [*captions.decode_args(48), str(original)]
+    assert first[:-1] == captions.decode_args(48)
     # the keyframe looked for among the packets, none decoded; then the
     # packets up to it and 48 from it decoded, counted from the start
-    assert keys == [*captions.key_args(), str(original)] and "-show_frames" not in keys
-    assert again == [*captions.decode_args(147), str(original)]
-    assert end == [*captions.end_args(600.0, 605.54), str(original)]
+    assert keys[:-1] == captions.key_args() and "-show_frames" not in keys
+    assert again[:-1] == captions.decode_args(147)
+    assert end[:-1] == captions.end_args(600.0, 605.54)
     assert r.captions is False
     r = read(fake_ffprobe(video=Video(first_key=3.96, gop=4.0)), original)
     assert (r.ok, r.captions, r.unreadable) == (False, None, True)

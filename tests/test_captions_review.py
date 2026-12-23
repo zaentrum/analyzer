@@ -190,7 +190,9 @@ def test_a_run_that_hits_a_bound_fails_its_window(fake_ffprobe, original) -> Non
 def test_a_file_that_changes_while_it_is_read_fails_the_read(fake_ffprobe, original) -> None:
     r = read(fake_ffprobe(video=Video(touch="end")), original)
     assert (r.ok, r.captions, r.unreadable) == (False, None, True)
-    assert r.error == "the file changed while it was read (its inode, its time or its size)"
+    assert r.error == (
+        "the file changed while it was read (its inode, its time, its size or its ends)"
+    )
 
 
 def test_a_frame_the_read_can_t_place_in_time_fails_its_window(fake_ffprobe, original) -> None:

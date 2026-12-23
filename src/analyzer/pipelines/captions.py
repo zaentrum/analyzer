@@ -125,6 +125,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -133,9 +134,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
+from typing import Any, BinaryIO
 
 import structlog
 
+from .. import libv2_records
 from . import matroska
 from .chapters import STORAGE_ERRORS
 
@@ -462,10 +465,10 @@ class WrongProbe(Exception):
 
 @dataclass(frozen=True)
 class Probe:
-    """An ffprobe as `ffprobe -version` says it is: its version line (line),
-    the release it names (release: "7.1.5", or "7.1" for a build named by
-    its commit whose libraries are the branch's), its libraries' versions,
-    and why it could not be asked (error)."""
+    """An ffprobe (or another tool of ffmpeg's: tool) as `ffprobe -version`
+    says it is: its version line (line), the release it names (release:
+    "7.1.5", or "7.1" for a build named by its commit whose libraries are the
+    branch's), its libraries' versions, and why it could not be asked (error)."""
 
     path: str
     line: str | None = None
@@ -473,6 +476,7 @@ class Probe:
     libraries: dict[str, str] = field(default_factory=dict)
     by_libraries: bool = False
     error: str | None = None
+    tool: str = "ffprobe"
 
     @property
     def branch(self) -> str | None:
@@ -508,12 +512,12 @@ class Probe:
     def refusal(self) -> str | None:
         """Why a read refuses this ffprobe; None when it runs it."""
         if self.error:
-            return f"{self.error} (CAPTIONS_FFPROBE names {self.path})"
+            return f"{self.error} (CAPTIONS_{self.tool.upper()} names {self.path})"
         if self.ok:
             return None
         found = self.release or "a release it does not name"
         return (
-            f"{self.path} is ffprobe {found} ({self.line or 'no version line'}), "
+            f"{self.path} is {self.tool} {found} ({self.line or 'no version line'}), "
             f"not the pipeline's {RELEASE}.x: the captions are read with {RELEASE} only"
         )
 
@@ -524,43 +528,44 @@ def ffprobe_path() -> str:
     return os.environ.get("CAPTIONS_FFPROBE") or DEFAULT_FFPROBE
 
 
-def parse_version(path: str, text: str) -> Probe:
-    """The Probe of `ffprobe -version`'s answer `text`."""
+def parse_version(path: str, text: str, tool: str = "ffprobe") -> Probe:
+    """The Probe of `ffprobe -version`'s answer `text` (or tool's)."""
     first = text.splitlines()[0] if text.strip() else ""
     words = first.split()
     line = " ".join(words[:3])[:200] or None
     libraries = {
         m.group(1): f"{m.group(2)}.{m.group(3)}.{m.group(4)}" for m in _LIBRARY.finditer(text)
     }
-    if len(words) < 3 or words[:2] != ["ffprobe", "version"]:
-        return Probe(path, line=line, libraries=libraries, error="it does not say it is ffprobe")
+    said = {"line": line, "libraries": libraries, "tool": tool}
+    if len(words) < 3 or words[:2] != [tool, "version"]:
+        return Probe(path, error=f"it does not say it is {tool}", **said)
     m = _RELEASE.match(words[2])
     if m:
         release = ".".join(g for g in m.groups() if g is not None)
-        return Probe(path, line=line, release=release, libraries=libraries)
+        return Probe(path, release=release, **said)
     for branch, want in BRANCH_LIBRARIES.items():
         have = {lib: tuple(int(x) for x in v.split(".")[:2]) for lib, v in libraries.items()}
         if all(have.get(lib) == mm for lib, mm in want.items()):
-            return Probe(path, line=line, release=branch, libraries=libraries, by_libraries=True)
-    return Probe(path, line=line, libraries=libraries)
+            return Probe(path, release=branch, by_libraries=True, **said)
+    return Probe(path, **said)
 
 
-def probe(path: str) -> Probe:
-    """What the ffprobe at path is, by `ffprobe -version`: asked again
+def probe(path: str, tool: str = "ffprobe") -> Probe:
+    """What the ffprobe at path is (or the tool), by its `-version`: asked again
     whenever the file there is another (its inode, its time or its size
     changed), so a binary replaced in place is never taken for the one
     before it."""
     try:
         st = os.stat(path)
     except OSError:
-        return Probe(path, error=f"no ffprobe to run at {path}")
-    return _probe(path, st.st_ino, st.st_mtime_ns, st.st_size)
+        return Probe(path, error=f"no {tool} to run at {path}", tool=tool)
+    return _probe(path, tool, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 @lru_cache(maxsize=8)
-def _probe(path: str, _inode: int, _mtime_ns: int, _size: int) -> Probe:
+def _probe(path: str, tool: str, _inode: int, _mtime_ns: int, _size: int) -> Probe:
     if not os.path.isfile(path) or not os.access(path, os.X_OK):
-        return Probe(path, error=f"no ffprobe to run at {path}")
+        return Probe(path, error=f"no {tool} to run at {path}", tool=tool)
     try:
         r = subprocess.run(
             [path, "-version"],
@@ -572,10 +577,10 @@ def _probe(path: str, _inode: int, _mtime_ns: int, _size: int) -> Probe:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as e:
-        return Probe(path, error=f"{path} -version did not run: {e}")
+        return Probe(path, error=f"{path} -version did not run: {e}", tool=tool)
     if r.returncode != 0:
-        return Probe(path, error=f"{path} -version exited {r.returncode}")
-    return parse_version(path, r.stdout or "")
+        return Probe(path, error=f"{path} -version exited {r.returncode}", tool=tool)
+    return parse_version(path, r.stdout or "", tool)
 
 
 # what the tests clear between made-up ffprobes
@@ -614,9 +619,9 @@ class Window:
     transient: bool = False
     said: str = ""  # what ffprobe said on stderr
     # its frames in fields (interlaced_frame), and those that repeat a field
-    # (repeat_pict: soft pulldown)
-    interlaced: int = 0
-    repeats: int = 0
+    # (repeat_pict: soft pulldown); None where a frame of it doesn't say
+    interlaced: int | None = 0
+    repeats: int | None = 0
     # whether the packets from its seek show no keyframe between its first
     # frame and its place (the keyframe it was read from is the last before
     # it); False for one that starts after its place
@@ -693,6 +698,15 @@ class CaptionsRead:
     seconds: float = 0.0
     probe: str | None = None
     file_size: int | None = None
+    # the qh1 of the file read (the hash of its two ends and its size, as a
+    # source record's fixity has it), taken with its size of the open file
+    # before the first window and again after the last, the same both times;
+    # and that file's identity (device, inode, size, time, qh1)
+    qh1: str | None = None
+    identity: tuple | None = None
+    # the scan of every packet of that file (pipelines.scan.PacketScan), where
+    # the catalog asked for one and the windows leave it to say
+    scan: Any = None
     unreadable: bool = False
     # the read ran out of its time (timed_out), or was stopped (interrupted);
     # transient: it failed for the storage or the worker, which says nothing
@@ -823,6 +837,7 @@ def read(
     t0 = time.monotonic()
     limit = read_timeout() if timeout is None else timeout
     done = CaptionsRead(path=path, ok=False, probe=p.name)
+    file: BinaryIO | None = None
     try:
         if type(packets) is not int or packets != PACKETS:
             raise _Failed(
@@ -830,12 +845,10 @@ def read(
                 f"reads {PACKETS}: a read it can't serve",
                 False,
             )
-        try:
-            before = os.stat(path)
-        except OSError as e:
-            raise _Failed(f"no file to read: {e.strerror or e}", True) from e
-        done.file_size = before.st_size
-        run = _Runner(p, path, t0 + limit, limit, stop)
+        file = _open(path)
+        before = _identity(file)
+        done.file_size = before[2]
+        run = _Runner(p, path, file, t0 + limit, limit, stop)
         head = run.header()  # a file ffprobe can't open fails here
         film = _closed_lists(head, done)
         if done.off_list:
@@ -948,14 +961,13 @@ def read(
             after = os.stat(path)
         except OSError as e:
             raise _Failed(f"the file is gone after its read: {e.strerror or e}", True) from e
-        if (after.st_ino, after.st_mtime_ns, after.st_size) != (
-            before.st_ino,
-            before.st_mtime_ns,
-            before.st_size,
-        ):
+        now = (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+        if now != before[:4] or _identity(file) != before:
             raise _Failed(
-                "the file changed while it was read (its inode, its time or its size)", True
+                "the file changed while it was read (its inode, its time, its size or its ends)",
+                True,
             )
+        done.qh1, done.identity = before[4], before
     except _Failed as e:
         done.error, done.transient, done.unreadable = str(e)[:500], e.transient, True
         done.timed_out, done.interrupted = e.timed_out, e.interrupted
@@ -963,6 +975,9 @@ def read(
         done.seconds = time.monotonic() - t0
         log.warning("captions.read_failed", path=path, error=done.error, transient=e.transient)
         return done
+    finally:
+        if file is not None:
+            file.close()
     done.frames = sum(w.frames for w in done.windows)
     done.start_packet = done.windows[0].start_packet
     done.seconds = time.monotonic() - t0
@@ -1008,6 +1023,40 @@ def read(
         seconds=round(done.seconds, 2),
     )
     return done
+
+
+def _open(path: str) -> BinaryIO:
+    """The regular file at path, opened once for a whole read (unbuffered:
+    what is read again is read from the file)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError as e:
+        raise _Failed(f"no file to read: {e.strerror or e}", True) from e
+    except ValueError as e:  # a name no file can have
+        raise _Failed(f"no file to read: {e}", False) from e
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise _Failed("no file to read: it is no regular file", False)
+    return os.fdopen(fd, "rb", buffering=0)
+
+
+def _identity(file: BinaryIO) -> tuple:
+    """What says the open file is the one it was: its device, inode, size,
+    time and qh1."""
+    told = libv2_records.file_identity(file)
+    if told is None:
+        raise _Failed("its file could not be read: Input/output error", True)
+    return told
+
+
+def identity(path: str) -> tuple | None:
+    """The identity a read of the file at path would give (CaptionsRead's);
+    None where it can't be told."""
+    try:
+        with _open(path) as file:
+            return _identity(file)
+    except _Failed:
+        return None
 
 
 def _closed_lists(head: dict, done: CaptionsRead) -> dict | None:
@@ -1312,7 +1361,7 @@ def _ends_first(
     if not any(t is not None and abs(t - end) <= slack for t in sounds):
         return no("no sound's DURATION tag says it runs to the end its records state")
     try:
-        why = matroska.missing(run.path)
+        why = matroska.missing(run.source)
     except OSError as e:
         raise _Failed(f"its file could not be read: {e.strerror or e}", True) from e
     if why:
@@ -1368,8 +1417,8 @@ def _window(
     if times:
         w.start, w.end = round(min(times), 3), round(max(times), 3)
     shown = look.scanned or _shows(look)
-    w.interlaced = sum(1 for f in look.frames if f.get("interlaced_frame") == 1)
-    w.repeats = sum(1 for f in look.frames if (_float(f.get("repeat_pict")) or 0) > 0)
+    w.interlaced = _count(look.frames, "interlaced_frame")
+    w.repeats = _count(look.frames, "repeat_pict")
     storage = bool(STORAGE_ERRORS.search(look.why))
     w.captions = shown
     w.keyframe_before, unkeyed = keyed
@@ -1418,6 +1467,13 @@ def _window(
     return w
 
 
+def _count(frames: list[dict], key: str) -> int | None:
+    """How many frames say key above 0; None where one of them doesn't say
+    it: left out is no 0."""
+    said = [_float(f.get(key)) for f in frames]
+    return None if None in said else sum(1 for v in said if v > 0)  # type: ignore[operator]
+
+
 def whole_packets_enough(packets: int, start: float, end: float, step: float) -> bool:
     """Whether a whole read of the picture over [start, end] has packets
     enough: packets x the frame step at least its span less the end
@@ -1452,8 +1508,8 @@ def _whole(
     if times:
         w.start, w.end = round(min(times), 3), round(max(times), 3)
     shown = _shows(look)
-    w.interlaced = sum(1 for f in look.frames if f.get("interlaced_frame") == 1)
-    w.repeats = sum(1 for f in look.frames if (_float(f.get("repeat_pict")) or 0) > 0)
+    w.interlaced = _count(look.frames, "interlaced_frame")
+    w.repeats = _count(look.frames, "repeat_pict")
     w.captions = shown
     storage = bool(STORAGE_ERRORS.search(look.why))
     if look.error:
@@ -1593,12 +1649,20 @@ def _rate(v: object) -> float | None:
 
 
 class _Runner:
-    """The ffprobe runs of one read, niced, within its deadline (end)."""
+    """The ffprobe runs of one read, niced, within its deadline (end). Each
+    reads the one open file (source), never what its path names by then."""
 
     def __init__(
-        self, p: Probe, path: str, end: float, limit: float, stop: Callable[[], bool] | None
+        self,
+        p: Probe,
+        path: str,
+        file: BinaryIO,
+        end: float,
+        limit: float,
+        stop: Callable[[], bool] | None,
     ) -> None:
         self.p, self.path, self.end, self.limit, self.stop = p, path, end, limit, stop
+        self.file, self.source = file, f"/dev/fd/{file.fileno()}"
         self.stream, self.codec = 0, None  # the film's stream, by its index, and codec
 
     def header(self) -> dict:
@@ -1902,7 +1966,8 @@ class _Runner:
     def _start(self, args: list[str]) -> subprocess.Popen:
         """ffprobe on the file with args, niced and bounded (_LIMITED), in a
         session of its own: a read that is ended takes whatever it started."""
-        cmd = [self.p.path, *args, self.path]
+        cmd = [self.p.path, *args, self.source]
+        self.file.seek(0)  # /dev/fd may share the place the file is read at
         nice = shutil.which("nice")
         if nice:
             cmd = [nice, "-n", str(NICE), *cmd]
@@ -1926,9 +1991,16 @@ class _Runner:
                 encoding="utf-8",
                 errors="replace",
                 start_new_session=True,
+                pass_fds=(self.file.fileno(),),
             )
         except OSError as e:
             raise _Failed(f"ffprobe could not run: {e}", True) from e
+
+    def _why(self, err: str) -> str:
+        """What a run said on stderr, folded: of the original by its path, not
+        by the open file it was handed (media reads there whether the disk
+        failed it)."""
+        return " ".join(err.split()).replace(self.source, str(self.path))[-300:]
 
     def _stream(self, args: list[str], feed: Callable[[str], bool]) -> str:
         """Run args, handing each line of its stdout to feed as it comes
@@ -1989,7 +2061,7 @@ class _Runner:
                 t.join(timeout=10)
         if failed:
             raise failed[0]
-        why = " ".join("".join(err).split())[-300:]
+        why = self._why("".join(err))
         if not ended.is_set() and proc.returncode != 0:
             raise _Failed(
                 f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""),
@@ -2016,7 +2088,7 @@ class _Runner:
                 if time.monotonic() >= min(self.end, run_end):
                     _kill(proc)
                     raise _Failed(self._late(run_end), True, timed_out=True) from None
-        why = " ".join((err or "").split())[-300:]
+        why = self._why(err or "")
         if proc.returncode != 0:
             raise _Failed(
                 f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""),

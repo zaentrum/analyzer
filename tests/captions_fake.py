@@ -90,7 +90,8 @@ class Video:
     runs_on: dict[str, float] = field(default_factory=dict)
     # what it says on stderr, by the kind of run ("header", "decode", "keys",
     # "list", "end", "tail", "scan"; "keys-at": a keyframe scan from a window's
-    # point alone), answering all the same, exit 0
+    # point alone; "@FILE@" is the file as it was named to it), answering all
+    # the same, exit 0
     said: dict[str, str] = field(default_factory=dict)
     # spans whose decoded frames have no time
     untimed: list[list[float]] = field(default_factory=list)
@@ -145,11 +146,17 @@ kind = ("header" if entries.startswith("format=") else "scan" if "-show_data" in
         "keys" if entries in ("packet=flags", "packet=pts_time,flags") else
         "tail" if entries.startswith("packet=codec_type") else
         "end" if entries.startswith("packet=pts_time") else "decode")
-sys.stderr.write(v.get("said", {{}}).get(kind, ""))
+sys.stderr.write(v.get("said", {{}}).get(kind, "").replace("@FILE@", args[-1]))
 if kind == "keys" and not args[args.index("-read_intervals") + 1].startswith("%"):
     sys.stderr.write(v.get("said", {{}}).get("keys-at", ""))  # a window's own keyframe scan
 if v.get("touch") == kind:
-    with open(args[-1], "ab") as f:
+    # it is handed the open file: what that is named by now
+    try:
+        named = os.readlink(args[-1].replace("/dev/", "/proc/self/", 1))
+    except OSError:  # macOS
+        import fcntl
+        named = fcntl.fcntl(int(args[-1].rsplit("/", 1)[1]), 50, bytes(1024)).split(b"\\0")[0]
+    with open(named, "ab") as f:
         f.write(b"x")
 if kind == "header":  # the header probe
     fmt = {{"format_name": v["format_name"]}}

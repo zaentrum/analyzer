@@ -15,8 +15,12 @@ stream is the picture (words.picture, the closed lists' cover rule); the
 window's packets and least frames; the end tolerance; where a window may lie
 from its place; the gop a read reports and how long it may be (gopPackets);
 the short-picture rule and when its whole read is complete
-(words.wholeComplete); the bounds every run reads under. Every key of the
-file is one this test knows: a plan with another fails it."""
+(words.wholeComplete); how a window of too few frames is read once more
+(again); where a picture may end before its file (soundTail); the bounds every
+run reads under; and the scan of every packet (scan: the reference's own code
+reads it, analyzer.libv2_records, and tests/test_scan_reference.py holds the
+scans to it). Every key of the file is one this test knows: a plan with
+another fails it."""
 
 from __future__ import annotations
 
@@ -28,15 +32,18 @@ from pathlib import Path
 import pytest
 from captions_fake import FakeProbe, Video, frames
 
+from analyzer import libv2_records as rec
 from analyzer.katalog import _captions_read
-from analyzer.pipelines import captions
+from analyzer.pipelines import captions, scan
 
 PLAN_FILE = "caption-windows.json"  # the vendored reference, beside this file
-PLAN_SHA256 = "02087f1b50f7c6854f8e42ce2526063606657c58aef9942d151005279aa03b87"
+PLAN_SHA256 = "5cffc106a0f2ad944bf90aa02947f3ea58e9512d5f27f5754d09a3fce21c0111"
 # the plan's keys, and its words', every one of them read below
 KEYS = {"schema", "note", "start", "at", "minRate", "endTolerance", "tailS", "packets",
         "minFrames", "packetsShare", "gopPackets", "placeSlack", "shortReach", "wholeLeadingMax",
-        "bounds", "words", "rule"}  # fmt: skip
+        "again", "soundTail", "bounds", "scan", "words", "rule"}  # fmt: skip
+SCAN_KEYS = {"form", "codecs", "signatures", "hdr10plus", "firstFrame", "bounds", "words"}
+SCAN_WORDS = {"read", "record", "none", "notSeen", "when"}
 WORDS = {"picture", "end", "frameStep", "wholeComplete"}
 FILM = {"index": 0, "codec_type": "video", "codec_name": "h264", "height": 1080}
 
@@ -46,7 +53,7 @@ def reference(here: Path | None = None) -> dict:
     data = ((here or Path(__file__).parent) / PLAN_FILE).read_bytes()
     assert hashlib.sha256(data).hexdigest() == PLAN_SHA256, "not the pinned plan"
     plan = json.loads(data)
-    assert plan["schema"] == "zaentrum.library.caption-windows/1"
+    assert plan["schema"] == "zaentrum.library.caption-windows/2"
     return {**plan, "at": ((0.0,) if plan["start"] else ()) + tuple(plan["at"]),
             "tail_s": float(plan["tailS"])}  # fmt: skip
 
@@ -70,6 +77,7 @@ def test_a_copy_of_the_plan_that_differs_fails(tmp_path) -> None:
 def test_every_key_of_the_plan_is_one_the_read_knows() -> None:
     plan = json.loads((Path(__file__).parent / PLAN_FILE).read_bytes())
     assert set(plan) == KEYS and set(plan["words"]) == WORDS
+    assert set(plan["scan"]) == SCAN_KEYS and set(plan["scan"]["words"]) == SCAN_WORDS
     reference()  # and the digest is the pinned one
 
 
@@ -91,6 +99,32 @@ def test_the_read_keeps_the_plan_s_values() -> None:
     b = ref["bounds"]
     ours = (captions.THREADS, captions.LIMIT_AS_BYTES, captions.LIMIT_CPU_S, captions.RUN_TIMEOUT_S)
     assert ours == (b["threads"], b["addressSpaceMiB"] << 20, b["cpuS"], b["timeoutS"])
+
+
+def test_the_scan_is_the_plan_s() -> None:
+    ref = reference()["scan"]
+    assert ref == rec.CAPTION_SCAN and ref["form"] == 4
+    # it is made of every codec the read reads, and of no other
+    assert set(scan.CODECS) == set(ref["codecs"]) == set(captions.VIDEO_CODECS)
+    assert (scan.STALL_S, scan.TIMEOUT_S) == (ref["bounds"]["stallS"], ref["bounds"]["timeoutS"])
+
+
+def test_a_picture_that_ends_first_is_taken_as_the_plan_s_sound_tail() -> None:
+    ref = reference()["soundTail"]
+    assert set(ref) == {"maxS", "frameSteps", "words"}
+    assert ref["maxS"] == captions.SOUND_TAIL_MAX_S
+
+
+def test_a_window_of_too_few_frames_is_read_once_more(fake_ffprobe, original) -> None:
+    """The plan's again: 48 packets and those of a group of pictures from the
+    same place. The read looks for the keyframe there and decodes 48 packets
+    from it on: never fewer frames than the plan's second read, which starts
+    no earlier and may end in the middle of them."""
+    assert reference()["again"]["gop"] is True
+    ff = fake_ffprobe(video=Video(gop=9.0, lands="after"))
+    r = captions.read(str(original), ffprobe=str(ff.path))
+    assert r.captions is False and [w.frames for w in r.windows] == [48] * 6
+    assert any(w.start_packet for w in r.windows)
 
 
 def test_the_read_s_place_slack_and_short_reach_are_the_plan_s() -> None:

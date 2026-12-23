@@ -45,6 +45,8 @@ where = ["src"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
+# the library schemas' file, vendored byte for byte
+extend-exclude = ["src/analyzer/libv2_records.py"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "RUF"]

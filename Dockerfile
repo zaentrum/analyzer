@@ -20,8 +20,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 #     pipeline but the two below;
 #   * the picture area decodes with PyAV's own FFmpeg libraries (the av
 #     wheel's), and calls no ffprobe;
-#   * the captions backfill alone calls the pipeline's ffprobe 7.1.5, installed
-#     further down at /opt/ffmpeg-7.1/bin/ffprobe and named by CAPTIONS_FFPROBE:
+#   * the captions backfill alone calls the pipeline's ffprobe 7.1.5, and for a
+#     scan of every packet its ffmpeg 7.1.5, installed further down in
+#     /opt/ffmpeg-7.1/bin and named by CAPTIONS_FFPROBE and CAPTIONS_FFMPEG:
 #     not on the PATH, called by nothing else, and refused by the backfill
 #     when it isn't 7.1.
 # ffmpeg / ffprobe drive every CPU pipeline (chapter extraction, silencedetect,
@@ -56,8 +57,9 @@ RUN curl -fsSL -o /usr/local/bin/packager \
 # static GPL build of the ffmpeg 7.1 branch (n7.1.5), the same archive the
 # transcoder and chino-stream images pin. The archive is checked against its
 # sha256 (always: an override of the URL names its sha256 too), and only its
-# ffprobe is taken, to a folder of its own that is not on the PATH. The build
-# fails unless it says 7.1, and unless the PATH's ffprobe is still the
+# ffprobe and its ffmpeg (for the scan of every packet) are taken, to a folder
+# of their own that is not on the PATH. The build
+# fails unless each says 7.1, and unless the PATH's ffprobe is still the
 # image's 4.4 at /usr/bin: neither is taken for the other.
 ARG CAPTIONS_FFPROBE_URL=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-07-31-14-10/ffmpeg-n7.1.5-12-g1fdbca85aa-linux64-gpl-7.1.tar.xz
 ARG CAPTIONS_FFPROBE_SHA256=c1e6caf48923dd8e6bc5e54d51ba70c321175b8162ae9c414c392990e72f0e79
@@ -65,15 +67,17 @@ RUN curl -fsSL "${CAPTIONS_FFPROBE_URL}" -o /tmp/ffmpeg-7.1.tar.xz \
     && echo "${CAPTIONS_FFPROBE_SHA256}  /tmp/ffmpeg-7.1.tar.xz" | sha256sum -c - \
     && mkdir -p /tmp/ffmpeg-7.1 /opt/ffmpeg-7.1/bin \
     && tar -xJf /tmp/ffmpeg-7.1.tar.xz -C /tmp/ffmpeg-7.1 --strip-components=1 \
-         --wildcards '*/bin/ffprobe' \
-    && install -m 0755 /tmp/ffmpeg-7.1/bin/ffprobe /opt/ffmpeg-7.1/bin/ffprobe \
+         --wildcards '*/bin/ffprobe' '*/bin/ffmpeg' \
+    && install -m 0755 /tmp/ffmpeg-7.1/bin/ffprobe /tmp/ffmpeg-7.1/bin/ffmpeg /opt/ffmpeg-7.1/bin/ \
     && rm -rf /tmp/ffmpeg-7.1 /tmp/ffmpeg-7.1.tar.xz \
     && /opt/ffmpeg-7.1/bin/ffprobe -version | head -n 1 \
     && /opt/ffmpeg-7.1/bin/ffprobe -version | head -n 1 | grep -q '^ffprobe version n7\.1\.' \
+    && /opt/ffmpeg-7.1/bin/ffmpeg -version | head -n 1 | grep -q '^ffmpeg version n7\.1\.' \
     && [ "$(command -v ffprobe)" = /usr/bin/ffprobe ] \
     && ffprobe -version | head -n 1 \
     && ffprobe -version | head -n 1 | grep -q '^ffprobe version 4\.4\.'
-ENV CAPTIONS_FFPROBE=/opt/ffmpeg-7.1/bin/ffprobe
+ENV CAPTIONS_FFPROBE=/opt/ffmpeg-7.1/bin/ffprobe \
+    CAPTIONS_FFMPEG=/opt/ffmpeg-7.1/bin/ffmpeg
 
 # Single venv at /opt/venv. Avoids the "system python" warnings and gives us
 # a clean PATH for CMD.

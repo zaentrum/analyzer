@@ -20,14 +20,15 @@ The image carries two ffprobes, and each is called for its own work only:
 | ffprobe | where | called for |
 |---|---|---|
 | the image's own, Ubuntu 22.04's 4.4.2 (with its ffmpeg) | on the PATH, `/usr/bin/ffprobe` | the chapters, silence, black frames, keyframes, subtitles, chromaprint's durations, the packager: everything but the captions |
-| the pipeline's 7.1.5, BtbN's static build of the 7.1 branch (the archive the transcoder and chino-stream pin), only its `ffprobe` | `/opt/ffmpeg-7.1/bin/ffprobe`, named by `CAPTIONS_FFPROBE`, not on the PATH | the closed captions, and nothing else |
+| the pipeline's 7.1.5, BtbN's static build of the 7.1 branch (the archive the transcoder and chino-stream pin), its `ffprobe` and its `ffmpeg` | `/opt/ffmpeg-7.1/bin`, named by `CAPTIONS_FFPROBE` and `CAPTIONS_FFMPEG`, not on the PATH | the closed captions, and nothing else; the `ffmpeg` only for [the scan of every packet](#the-scan-of-every-packet) |
 
 The picture area calls neither: it decodes with PyAV's own FFmpeg
 libraries. The image's build checks the 7.1.5 archive's sha256 and fails
-unless `/opt/ffmpeg-7.1/bin/ffprobe` says 7.1 and the PATH's is still the
-image's 4.4 at `/usr/bin`. The captions backfill refuses to start with any
+unless both of `/opt/ffmpeg-7.1/bin` say 7.1 and the PATH's ffprobe is still
+the image's 4.4 at `/usr/bin`. The captions backfill refuses to start with any
 ffprobe but one of the 7.1 release, the image's 4.4.2 above all, and never
-looks on the PATH (see [Closed captions](#closed-captions)).
+looks on the PATH (see [Closed captions](#closed-captions)). Without an ffmpeg
+of that release it reads as ever, and makes no scan.
 
 ## Picture area
 
@@ -353,7 +354,8 @@ it - and since those are the window's packets alone, never the whole film,
 a read of an HEVC film that shows no captions is never "none": its windows
 go to the catalog as read, with `captionsKnown: false` and `reason: "hevc:
 needs the packets' signature"`, and the catalog holds the original until the
-record's `captionSignature` releases it; it says captions where a window
+record's `captionSignature` releases it (or, once it asks for one, [the scan
+of every packet](#the-scan-of-every-packet)); it says captions where a window
 found them, as found. The
 windows follow the caption-window plan, the same on every side that reads
 captions: the picture's start, read from its first keyframe, and 10, 30,
@@ -453,7 +455,7 @@ A read fails as a whole (`{"error", "ffprobe"}` on the wire) when:
 | what ffprobe says | its header probe, its keyframes' listing or its end's listing says anything on stderr |
 | what a listing lists | its keyframes' listing (a time and the flags of each packet) or its end's (a time, a decoding time and a duration) is no listing of packets: empty, a line of anything else, or - the keyframes' - more packets than the 1200 asked for, or fewer where they don't reach the picture's end at its frame step; a verdict rests only on runs whose output was checked for what it must be |
 | its claim | names another count of packets a window than the plan's 48: a read it can't serve, reported as failed (the catalog hands out 48) |
-| the file | is another after the read than before it: its inode, its time or its size changed (it was replaced or written to while it was read) |
+| the file | is another after the read than before it: its inode, its time, its size or its qh1 (the hash of its two ends) changed (it was replaced or written to while it was read). It is opened once, and every ffprobe reads that open file |
 | the time | an ffprobe run does not answer within 180 s (every run, the plan's bound: a window's, a listing's, the end's, a short picture's whole read), or the read as a whole within 30 minutes (`CAPTIONS_READ_TIMEOUT_S`, `1800`), or the read is stopped |
 
 Where a window lands is held to where it was placed, not to a distance
@@ -537,7 +539,8 @@ measured; `gop` its group of pictures (above), by which the catalog holds
 where each window may lie (max(10 s, `gop` + 0.5 s) from its place; of a
 `gop` of 0, or none said, a frame step and 0.5 s) and which picture is read
 whole: a read that says none, of windows a group of pictures off their
-places, is no read the catalog takes; `sizeBytes` the
+places, is no read the catalog takes; `qh1` the qh1 of the open file the
+windows were read of, and `sizeBytes` the
 size of the file as the read found it (the catalog takes a read of the
 file it handed out alone); `captionStreams` how many tracks of captions of
 their own the file has; `offList` what of it is off the closed lists (`[]`
@@ -568,7 +571,7 @@ claim's token, as a failed read in its place (`{"error": "the catalog
 refused its report (400): …", "ffprobe", "sizeBytes"}`), and the original
 is read again when the catalog hands it out again. A read the catalog failed
 to keep (500) is kept, with the
-file's inode, time and size: when the catalog hands the same original out
+identity of the file it read (inode, time, size, qh1): when the catalog hands the same original out
 again, and the file is still that file, the kept read is sent again and the
 file not read again (256 such reads at most, the oldest let go first). A
 read that names no span - its start window placed no frame, so it measured
@@ -603,9 +606,7 @@ A Matroska film states no length of its own picture, so its records give the
 file's: the longest stream's. Where the sound runs on past the picture, the
 last video packet ends before the recorded length, as it does in a file that
 was cut short. Such a picture is read only where the caption-window plan's
-`soundTail` takes it (`zaentrum/schemas`, `library/v2/caption-windows.json`;
-the copy vendored as `tests/caption-windows.json` is older and doesn't have
-it), and the file bears it out. All of it must hold:
+`soundTail` takes it, and the file bears it out. All of it must hold:
 
 | `soundTail` | |
 |---|---|
@@ -629,7 +630,8 @@ other container.
 The read checks its windows and the end only, not what lies between. Damage
 there (a cluster zeroed, removed or overwritten before the picture's last one,
 packets gone while the keyframes and the last packet stay) can go unseen, and
-only a scan of every packet, which the read doesn't do, proves the rest.
+only [a scan of every packet](#the-scan-of-every-packet), which an ordinary
+read doesn't make, proves the rest.
 
 - Something appended behind the segment is not seen by this read.
 - Up to about half a second of picture may be missing at the end, within the tolerance.
@@ -782,9 +784,121 @@ image's 4.4.2 on the PATH is never used, and an ffprobe of 7.1 on the PATH
 is no stand-in for one missing where `CAPTIONS_FFPROBE` points.
 `CAPTIONS_BACKFILL=false` asks for none.
 
+### The scan of every packet
+
+The windows are samples, and no decoder shows every caption a packet can
+carry. So the library's deletion check takes "none" of an original only where
+its windows show none *and* a scan of every packet of its picture shows none
+too (the caption-window plan's `scan`). `pipelines/scan.py` makes that scan.
+It reads every byte of the original, twice, so it is made only of an original
+the catalog asks it of, never with an ordinary read or an analysis. It writes
+nothing and changes nothing.
+
+The file is opened once, and everything is that open file's (`/dev/fd`), never
+what its path names by then:
+
+1. its size and its qh1, and a probe of it;
+2. one ffmpeg 7.1 (`CAPTIONS_FFMPEG`) copies every packet of the picture, none
+   decoded, those before the first keyframe and those an MP4's edit list hides
+   among them. Their bytes are searched for the plan's signatures of the codec
+   across the packets' borders, and for HDR10+; their listing is held to them;
+3. the sha256 of the whole file; where the film ends in it (`endsAt`); a
+   Matroska file's `chapters`; what its first frame says of its light
+   (`firstFrame`, with ffprobe 7.1);
+4. its size, time, inode and qh1 again: the same, or the scan is none.
+
+The signatures, the look for them, the walk through a container, the qh1 and
+the choice of the picture are the library schemas' own code, vendored byte for
+byte as `libv2_records.py` and pinned by its sha256, as the plan is. The run,
+the listing and the bounds are the analyzer's. `tests/test_scan_reference.py`
+runs that reference's scan and this one over the same files (`tests/scan_clips.py`:
+every container and codec of the plan, every form of captions, and files that
+are cut, damaged, joined and padded) and wants the same record of each, and
+wants the reference's deletion check to take a report of a film without
+captions.
+
+Beyond the reference, a scan that is not complete says why, and an error of a
+read of the file always ends it: the reference leaves out what it could not
+read (`endsAt`, `firstFrame`), which keeps the original as well.
+
+A scan runs in a process of its own at nice 10 (`pipelines/scan_child.py`), so
+the consumer and the health endpoint never wait for it, and one that hangs on
+a disk hangs alone. The plan's bounds hold: one thread, 1,280 MiB of address
+space and 7,200 s of CPU for each process, ended where nothing gets on for
+120 s and after 21,600 s as a whole. A stop ends it, with all it started,
+within a second.
+
+Measured on made files of 3 GB (10 min of 1080p H.264 and HEVC at 40 Mbit/s,
+in Matroska, MP4 and a transport stream), on a shared workstation with the
+files in its memory, so the time is the CPU's and not a storage's answer: 3.1
+to 3.6 s and 3.4 to 4.2 s of CPU per GB (the transport streams take the most),
+and 66 MiB at most in the largest of its processes. From a storage the two
+reads of the file are the time: at 10 MB/s an original of 100 GB just stays
+within the 21,600 s.
+
+Scanned are H.264, HEVC, AV1, MPEG-1 and MPEG-2 in the containers of the
+closed lists. Some originals are never "none" by the plan, and are kept: an
+MPEG programme stream (nothing tells where its film ends), MPEG-2 in AVI (its
+packets have no presentation times), a file with anything of size behind or
+beside its film, and every codec the plan has no signature of (MPEG-4 Part 2,
+VC-1).
+
+#### The contract with the catalog
+
+The catalog asks for a scan through the captions backfill; there is no path of
+its own. A catalog that doesn't know it needs nothing changed: it never sends
+`scan`, and is sent nothing of the below but one key of the claim and `qh1`,
+which it doesn't read.
+
+| | |
+|---|---|
+| **claim** `POST /api/captions/claim` | `{"worker", "limit": 1, "scan": true}`: this worker can make a scan. The key is missing where it can't (an older analyzer, no ffmpeg 7.1): never hand such a worker one |
+| **request** (an item of the answer) | the item as ever, and `"scan": true`. Only the JSON value `true` asks. Hand it out only where a deletion of that original is considered |
+| **`deadline`** of the answer | for a claim with a scan the end of the window, or left out: never the lease's end, which moves (below). The scan is ended there |
+| **lease** | `PUT /api/captions/sources/{sourceId}` `{"token", "scanning": true}`, at once and every 60 s until the report, waited for 10 s. Answer 200 and let the lease begin again: 5 minutes are enough, whatever the file's size. Work that hangs for good says it for 8 h at most, and its lease ends |
+| **lost** | answer that PUT 404, 409 or 410 where the claim is no longer this worker's: it ends the scan at once, and reports nothing. Any other answer, and none, ends nothing. One that comes after the claim's report changes nothing: answer 409 |
+| **answer** | the PUT of a read, `{"token", "original": {…}}`, with `qh1` beside `sizeBytes` and the keys below |
+| **given back** | `{"token", "released": true}`: the analyzer stops, the deadline came, or [its disk](#the-originals-disk) is away, gives no answer or failed the scan (three times in a row at most while it is there; then a `scanError`). No failure of the title: it is handed out again as if never claimed. Only `MEDIA_ROOTS` tells a disk that is away: without it, that is a `scanError` too |
+| **one at a time** | a worker scans one original, and claims nothing while it does. Of several workers the catalog keeps the count: one scan at a time over all of them, as each reads its disk as fast as it can |
+
+The report of a scan, in `original`:
+
+| key | |
+|---|---|
+| `qh1` | of the file the windows were read of, as `file.fixity.qh1`; every read that didn't fail says it now, scan or not |
+| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `complete` or `captions` is true |
+| `scanOf` | `{"container", "stream", "streams"}`: what the probe of the file just read says it is, the picture's index and the number of its streams. Hold it to the stored probe before the scan is believed: `endsAt` was told by it |
+| `scanError` | why there is no complete scan. With it `scan` is missing, or its `complete` is false |
+
+- **No `scan` and no `scanError`** where one was asked for: the windows tell
+  enough already. They show captions, one failed, or the read failed or found
+  the file off the closed lists. It is an ordinary report; the original stays,
+  and a scan would not change that.
+- **None** is told only by the deletion check, from the windows *and* a scan
+  that is complete, both of the record's size and qh1. `captionsKnown: false`
+  of an HEVC read is the windows' word alone and stands beside a complete scan.
+- **`captions: true`** in a scan is enough on its own, however far it came.
+- **`scanError`** is a failure of this original: count it, wait longer each
+  time, and stop asking after a few, as each costs reading the whole file
+  twice. The original stays.
+- **`error`** "the file changed while it was read": no result, neither of its
+  windows nor of its scan. Take the original's record anew before the next one.
+- **A report that is not taken** (500 and above, or no answer) is kept in the
+  analyzer's memory and sent again, with the new token, when the same original
+  is handed out again for a scan and is still the same file (its qh1 too).
+  Nothing is read again for it. A 400 is reported as a failed read, as ever.
+- **The body** of a report with a scan is some 3 KiB.
+
+Reads made by an analyzer before this one say no `qh1` and have no scan. What
+they found stays found: captions, fields, a file off the lists. Where they
+found none, that is *not known* to the deletion check, and the original is
+kept until a scan is asked for. The catalog's rules of today take them as
+before: the plan's windows did not change.
+
 ### Known
 
-What the plan does not read: nothing after its 90 % window, and nothing in
+What the plan's windows do not read, and [the scan of every
+packet](#the-scan-of-every-packet) does: nothing after the 90 % window, and nothing in
 the last 30 s of the picture (an end title's captions); and captions only
 between the windows, of which each reads some 2 s (a film captioned only in
 a scene no window falls on reads as none). A short picture, whose windows

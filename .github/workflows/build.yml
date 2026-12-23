@@ -49,5 +49,6 @@ jobs:
             --wildcards '*/bin/ffprobe' '*/bin/ffmpeg'
           "$RUNNER_TEMP/ffmpeg-7.1/bin/ffprobe" -version | head -n 1
           echo "CAPTIONS_FFPROBE=$RUNNER_TEMP/ffmpeg-7.1/bin/ffprobe" >> "$GITHUB_ENV"
+          echo "CAPTIONS_FFMPEG=$RUNNER_TEMP/ffmpeg-7.1/bin/ffmpeg" >> "$GITHUB_ENV"
       - run: pip install -e ".[dev]"
       - run: pytest -q
