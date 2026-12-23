@@ -1059,12 +1059,26 @@ the catalog missed stays `in_progress` there until its reaper retries it.
 a file that is not there fails its title). Name the folder the files are
 under, not a folder above it that holds more than them.
 
-A root is **not ready** when it is missing, empty, or answers with `ESTALE`,
-`ENOTCONN` or `EIO`, or does not answer a look in 10 s. A look reads one
-entry of the root, on a thread that is left to itself where it hangs, one a
-root. A file missing under a root that is ready is gone, and fails its title
-as before; so does a file under none of the roots. Only a title looks at its
-root, so an installation whose library is empty waits for nothing.
+A root is **not ready** when it is missing, is empty, answers with `ESTALE`,
+`ENOTCONN`, `EIO`, `ETIMEDOUT`, `EHOSTDOWN`, `EHOSTUNREACH`, `ENODEV` or
+`ENXIO`, or does not answer a look in 10 s. Empty is a root that holds
+nothing but what a system puts there itself: names that begin with a dot,
+`lost+found`, `@eaDir`, `@Recycle`, `#recycle`, `System Volume Information`.
+A look reads the root up to its first other entry, on a thread that is left
+to itself where it hangs; after 10 minutes one more is started beside it
+(never more than two a root), so that a disk that answers again is noticed
+without a restart. A file missing under a root that is ready is gone, and
+fails its title as before; so does a file under none of the roots, and one
+under a root that may not be read (`EACCES`: a setting to mend). Only a title
+looks at its root, so an installation whose library is empty waits for
+nothing. An entry of `MEDIA_ROOTS` that is not an absolute path is ignored,
+with one warning at the start.
+
+The topic is read in order, and with one partition that order is all the
+topic's: a title whose root is away holds back every title behind it, also
+those on healthy volumes, with no time limit. A library volume that is taken
+away for good has to be taken out of `MEDIA_ROOTS` (its titles then fail as
+files that are gone), or its root has to hold something.
 
 While a title's root is not ready:
 
@@ -1072,7 +1086,9 @@ While a title's root is not ready:
   by itself once the disk is back;
 - its unfinished steps are reported `in_progress` when the wait begins and
   every 10 minutes (`STEP_HEARTBEAT_SECONDS`) from then on, which uses no
-  attempt; a failed step is left to the catalog;
+  attempt; a failed step is left to the catalog. Retries queued behind the
+  waiting message are not reported alive: the catalog may show them failed
+  after some hours, and they recover when they are consumed;
 - the chapter, captions and picture backfills give their claim back and claim
   no more until that root is ready again;
 - one log line says it began (`media.waiting`, with the root and the reason)
@@ -1083,11 +1099,13 @@ While a title's root is not ready:
   `no_answer`.
 
 A disk can go in the middle of a read, so the root is looked at again before
-a result or a failure is recorded: nothing found on a disk that went is no
-"none". A read the disk failed although the root is ready (ffmpeg or ffprobe
-say `Input/output error`, `Stale file handle` or `not connected` of the file)
-is made again, three times in a row at most; then it counts as any failed
-read.
+a result or a failure is recorded, and after a title's picture was cut from
+it: nothing found on a disk that went is no "none", and a picture that is
+missing for it is made when the disk is back (not after a restart in between,
+where all the title's steps have their answer). A read the disk failed although
+the root is ready (ffmpeg or ffprobe report one of the errors above, not of
+something they write) is made again, three times in a row at most; then it
+counts as any failed read.
 
 ## Layout
 

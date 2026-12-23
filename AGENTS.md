@@ -65,8 +65,8 @@ pytest -q
   the broker a fake (`tests/test_redelivery.py`, `tests/test_pictures.py`,
   `tests/test_chapter_backfill.py`, `tests/test_delivery.py` with a broker that refuses and
   a catalog that is away; `tests/test_shutdown.py` runs `main` with its server and its
-  consumer replaced; `tests/test_disk_away.py` a disk of the originals that is away, its
-  errors made up and a hang one that waits for the test).
+  consumer replaced; `tests/test_disk_away.py` and `tests/test_disk_away_between.py` a disk
+  of the originals that is away, its errors made up and a hang one that waits for the test).
 - The image's ffprobe is Ubuntu 22.04's 4.4, whose header reads differ from newer ones'; run
   the chapter tests with it too.
 
