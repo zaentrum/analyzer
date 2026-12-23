@@ -17,6 +17,9 @@ past it: one the deadline or the worker's stop cuts short gives its title
 back, which is no failure of the title. Everything the backfill needs to
 resume lives in the catalog, so a restart loses at most the title in hand,
 which the catalog hands out again once its lease ends.
+
+A title whose disk is not there (media) is given back unread, which is no read
+that failed, and nothing more is claimed until that disk is back.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from typing import Any
 
 import structlog
 
+from . import media
 from .katalog import ClaimTimedOut, KatalogClient
 from .pipelines import chapters
 
@@ -57,6 +61,8 @@ class ChapterBackfill:
 
     def __init__(self, client: KatalogClient, stop: threading.Event, worker: str) -> None:
         self.client, self.stop, self.worker = client, stop, worker
+        self._blocked: str | None = None  # the root a title was given back for
+        self._failed_reads = media.Moments()
 
     def run(self) -> None:
         """Ask, read and report until stop is set."""
@@ -73,6 +79,10 @@ class ChapterBackfill:
     def claim_once(self) -> float:
         """One claim: its titles read and reported. Returns how long to wait
         before the next one (0: at once)."""
+        if self._blocked is not None:
+            if media.check(self._blocked) is not None:
+                return media.LOOK_EVERY_S
+            self._blocked = None
         try:
             claim = self.client.claim_chapters(self.worker, limit=1, timeout=CLAIM_TIMEOUT_S)
         except ClaimTimedOut:
@@ -121,6 +131,9 @@ class ChapterBackfill:
         if self.stop.is_set():
             self._release(item_id, token, "the worker stops")
             return
+        if not media.there(path):
+            self._give_back(item_id, token, path)
+            return
         duration = job.get("durationMs")
         r = chapters.read(
             path,
@@ -130,6 +143,10 @@ class ChapterBackfill:
         )
         if r.interrupted or (r.timed_out and cut):
             self._release(item_id, token, r.error or "")
+            return
+        # not "no chapters", and no failed read, of a disk that went
+        if self._failed_reads.lost(item_id, path, None if r.ok else r.error):
+            self._give_back(item_id, token, path)
             return
         source = str(job.get("sourceId") or "") or None
         try:
@@ -148,6 +165,13 @@ class ChapterBackfill:
             chapters=len(r.chapters),
             seconds=round(r.seconds, 2),
         )
+
+    def _give_back(self, item_id: str, token: str, path: str) -> None:
+        """Give back a title whose disk is in the way, and claim no more while
+        its root is not there."""
+        if not media.there(path):
+            self._blocked = media.root_of(path)
+        self._release(item_id, token, "its disk is not there, or failed the read")
 
     def _release(self, item_id: str, token: str, why: str) -> None:
         self.client.release_chapters(item_id, token)

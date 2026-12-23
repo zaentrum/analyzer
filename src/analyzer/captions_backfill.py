@@ -28,6 +28,9 @@ deadline or the worker's stop cuts short gives its original back, which is no
 failure of it. Everything the backfill needs to resume lives in the catalog,
 so a restart loses at most the original in hand, which the catalog hands out
 again once its lease ends.
+
+An original whose disk is not there (media) is given back unread, which is no
+read that failed, and nothing more is claimed until that disk is back.
 """
 
 from __future__ import annotations
@@ -38,6 +41,7 @@ import time
 
 import structlog
 
+from . import media
 from .katalog import CaptionsJob, ClaimTimedOut, KatalogClient
 from .pipelines import captions
 
@@ -85,6 +89,8 @@ class CaptionsBackfill:
         # reads the catalog failed to keep (UNKEPT), by source: the file's
         # identity when it was read, and the read
         self.refused: dict[str, tuple[tuple[int, int, int] | None, captions.CaptionsRead]] = {}
+        self._blocked: str | None = None  # the root an original was given back for
+        self._failed_reads = media.Moments()
 
     def refusal(self) -> str | None:
         """Why this backfill does not start: its ffprobe is not the 7.1
@@ -121,6 +127,10 @@ class CaptionsBackfill:
     def claim_once(self) -> float:
         """One claim: its originals read and reported. Returns how long to
         wait before the next one (0: at once)."""
+        if self._blocked is not None:
+            if media.check(self._blocked) is not None:
+                return media.LOOK_EVERY_S
+            self._blocked = None
         try:
             claim = self.client.claim_captions(self.worker, limit=1, timeout=CLAIM_TIMEOUT_S)
         except ClaimTimedOut:
@@ -146,6 +156,9 @@ class CaptionsBackfill:
         claim's token; give it back unread when its deadline is too near, or
         cuts the read short, or the worker stops, and when the read can't
         name its ffprobe."""
+        if not media.there(job.path):
+            self._give_back(job)
+            return
         kept = self.refused.get(job.source_id)
         r: captions.CaptionsRead | None
         if kept is not None and kept[0] is not None and kept[0] == _identity(job.path):
@@ -177,6 +190,10 @@ class CaptionsBackfill:
             log.error("captions.backfill_unnamed_ffprobe", source_id=job.source_id,
                       ffprobe=self.ffprobe)  # fmt: skip
             self._release(job, "its read can't name its ffprobe")
+            return
+        # not "none", and no failed read, of a disk that went
+        if self._failed_reads.lost(job.source_id, job.path, None if r.captions else r.error):
+            self._give_back(job)
             return
         for w in r.windows:
             if w.error:
@@ -247,6 +264,13 @@ class CaptionsBackfill:
             self._release(job, r.error or "")
             return None
         return r
+
+    def _give_back(self, job: CaptionsJob) -> None:
+        """Give back an original whose disk is in the way, and claim no more
+        while its root is not there."""
+        if not media.there(job.path):
+            self._blocked = media.root_of(job.path)
+        self._release(job, "its disk is not there, or failed the read")
 
     def _release(self, job: CaptionsJob, why: str) -> None:
         self.client.release_captions(job)

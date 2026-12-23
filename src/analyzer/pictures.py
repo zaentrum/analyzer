@@ -28,6 +28,10 @@ worker stops it at its deadline, and when the worker stops: a claim's title
 is given back then. Everything the backfill needs to resume lives in the
 catalog, so a restart loses at most the titles in hand, which the catalog
 hands out again.
+
+A title whose disk is not there (media) is not measured and not reported as
+one that can't be read: the pass's title waits, a claim's is given back, and
+nothing more is claimed until that disk is back.
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from typing import Any
 
 import structlog
 
+from . import media
 from .katalog import ClaimedItem, KatalogClient
 from .pipelines import picture
 
@@ -88,6 +93,11 @@ class PictureWorker:
         self.client, self.stop, self.worker = client, stop, worker
         self.passes, self.backfill = passes, backfill
         self._queue: queue.Queue[PassTitle] = queue.Queue(maxsize=QUEUE_MAX)
+        # the pass's titles whose disk is not there, and the root a claim's
+        # title was given back for
+        self._away: list[PassTitle] = []
+        self._blocked: str | None = None
+        self._failed_reads = media.Moments()
 
     def submit(self, item: ClaimedItem) -> bool:
         """Hand over a title of the analyze pass, at once: False when it is
@@ -107,23 +117,40 @@ class PictureWorker:
         log.info(
             "picture.worker_started", worker=self.worker, passes=self.passes, backfill=self.backfill
         )
-        wait = 0.0
+        due = 0.0  # when the next claim is
         while not self.stop.is_set():
-            title = self._next(wait)
+            title = self._back()
+            if title is None:
+                wait = max(0.0, due - time.monotonic())
+                # a title that waits for its disk is looked at again meanwhile
+                title = self._next(min(wait, media.LOOK_EVERY_S) if self._away else wait)
             if self.stop.is_set():
                 break
             try:
                 if title is not None:
                     self.measure_pass(title)
-                    wait = 0.0
-                elif self.backfill:
-                    wait = self.claim_once()
-                else:
-                    wait = WAIT_MAX_S
+                    due = 0.0
+                elif time.monotonic() >= due:
+                    wait = self.claim_once() if self.backfill else WAIT_MAX_S
+                    due = time.monotonic() + wait
             except Exception as e:  # the worker outlives any one title
                 log.exception("picture.worker_failed", error=str(e)[:300])
-                wait = WAIT_MIN_S
+                due = time.monotonic() + WAIT_MIN_S
         log.info("picture.worker_stopped", worker=self.worker)
+
+    def _back(self) -> PassTitle | None:
+        """A title of the pass whose disk is back; each disk looked at once."""
+        seen: set[str | None] = set()
+        for i, title in enumerate(self._away):
+            root = media.root_of(title.path)
+            if root not in seen and media.there(title.path):
+                return self._away.pop(i)
+            seen.add(root)
+        return None
+
+    def _wait_for_disk(self, title: PassTitle) -> None:
+        if len(self._away) < QUEUE_MAX:
+            self._away.append(title)
 
     def _next(self, wait: float) -> PassTitle | None:
         """The next title of the analyze pass, waiting up to wait seconds
@@ -151,6 +178,9 @@ class PictureWorker:
         ):
             log.info("picture.current", item_id=title.item_id, state=have.get("state"))
             return
+        if not media.there(title.path):
+            self._wait_for_disk(title)
+            return
         m = picture.measure(
             title.path,
             title.duration_ms,
@@ -161,11 +191,18 @@ class PictureWorker:
             # the backfill hands it out later
             log.info("picture.pass_stopped", item_id=title.item_id)
             return
+        if self._failed_reads.lost(("items", title.item_id), title.path, m.error):
+            self._wait_for_disk(title)
+            return
         self.client.put_picture_area("items", title.item_id, m.report())
 
     def claim_once(self) -> float:
         """One claim: its titles measured and reported. Returns how long to
         wait before the next one (0: at once)."""
+        if self._blocked is not None:
+            if media.check(self._blocked) is not None:
+                return media.LOOK_EVERY_S
+            self._blocked = None
         claim = self.client.claim_picture_areas(self.worker, method=picture.METHOD)
         if claim is None:
             return NO_BACKFILL_WAIT_S
@@ -193,10 +230,17 @@ class PictureWorker:
             log.warning("backfill.malformed", job=str(job)[:300])
             return
         m = None
-        if not self.stop.is_set():
+        lost = not media.there(path)
+        if not lost and not self.stop.is_set():
             m = picture.measure(
                 path, job.get("durationMs"), deadline=deadline, stop=self.stop.is_set
             )
+            lost = self._failed_reads.lost((kind, item_id), path, m.error)
+        if lost:
+            # neither unreadable nor too costly: given back, for later
+            if not media.there(path):
+                self._blocked = media.root_of(path)
+            m = None
         if m is not None and m.interrupted and job.get("last") and not self.stop.is_set():
             body = self._too_costly(path, job, m)
             if body is not None:
