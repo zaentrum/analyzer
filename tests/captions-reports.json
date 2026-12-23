@@ -174,6 +174,281 @@
   "sizeBytes": 300000000,
   "verdict": "unscanned"
  },
+ "released-away": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"released\": true, \"reason\": \"away\"}",
+  "sizeBytes": 300000000,
+  "verdict": "given back"
+ },
+ "released-deadline": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"released\": true, \"reason\": \"deadline\", \"seconds\": 3700}",
+  "sizeBytes": 300000000,
+  "verdict": "given back"
+ },
+ "released-deadline-not-started": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"released\": true, \"reason\": \"deadline\", \"seconds\": 0}",
+  "sizeBytes": 300000000,
+  "verdict": "given back"
+ },
+ "released-stopping": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"released\": true, \"reason\": \"stopping\"}",
+  "sizeBytes": 300000000,
+  "verdict": "given back"
+ },
+ "scan-captions": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scan\": {\"form\": 4, \"codec\": \"h264\", \"complete\": false, \"captions\": true}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}}}",
+  "sizeBytes": 300000000,
+  "verdict": "captions"
+ },
+ "scan-failed": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scan\": {\"form\": 4, \"codec\": \"h264\", \"complete\": false, \"captions\": false}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}, \"scanError\": \"ffmpeg said: [h264 @ 0x1] error while decoding MB 12 7, bytestream -5\"}}",
+  "sizeBytes": 300000000,
+  "verdict": "not known"
+ },
+ "scan-failed-no-record": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scanError\": \"ffprobe can't read its file: Invalid data found\"}}",
+  "sizeBytes": 300000000,
+  "verdict": "not known"
+ },
+ "scan-more-behind-its-film": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scan\": {\"form\": 4, \"codec\": \"h264\", \"complete\": true, \"captions\": false, \"packets\": 15000, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"hdr10plus\": false, \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"sha256\": \"sha256:e8671610daa5dc152578d9bfe8e25346aa73fa600f908b235f55bf51d0eb5a05\", \"endsAt\": 299995904, \"chapters\": 0, \"firstFrame\": {\"primaries\": \"bt709\", \"transfer\": \"bt709\", \"matrix\": \"bt709\", \"sideData\": []}}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}}}",
+  "sizeBytes": 300000000,
+  "verdict": "not known"
+ },
+ "scan-none": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scan\": {\"form\": 4, \"codec\": \"h264\", \"complete\": true, \"captions\": false, \"packets\": 15000, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"hdr10plus\": false, \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"sha256\": \"sha256:e8671610daa5dc152578d9bfe8e25346aa73fa600f908b235f55bf51d0eb5a05\", \"endsAt\": 300000000, \"chapters\": 0, \"firstFrame\": {\"primaries\": \"bt709\", \"transfer\": \"bt709\", \"matrix\": \"bt709\", \"sideData\": []}}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}}}",
+  "sizeBytes": 300000000,
+  "verdict": "none"
+ },
+ "scan-none-hevc": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "hevc",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"captionsKnown\": false, \"reason\": \"hevc: needs the packets' signature\", \"scan\": {\"form\": 4, \"codec\": \"hevc\", \"complete\": true, \"captions\": false, \"packets\": 15000, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"hdr10plus\": false, \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"sha256\": \"sha256:e8671610daa5dc152578d9bfe8e25346aa73fa600f908b235f55bf51d0eb5a05\", \"endsAt\": 300000000, \"chapters\": 0, \"firstFrame\": {\"primaries\": \"bt709\", \"transfer\": \"bt709\", \"matrix\": \"bt709\", \"sideData\": []}}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}}}",
+  "sizeBytes": 300000000,
+  "verdict": "none"
+ },
+ "scan-short-of-its-end": {
+  "durationMs": 600000,
+  "probe": {
+   "format": {
+    "duration": "600.000000",
+    "format_name": "matroska,webm",
+    "start_time": "0.000000"
+   },
+   "streams": [
+    {
+     "avg_frame_rate": "25/1",
+     "codec_name": "h264",
+     "codec_type": "video",
+     "duration": "600.000000",
+     "height": 1080,
+     "index": 0,
+     "r_frame_rate": "25/1",
+     "start_time": "0.000000"
+    }
+   ]
+  },
+  "sent": "{\"token\": \"the-claim-s-token\", \"original\": {\"captionWindows\": [{\"at\": 0.0, \"start\": 0.0, \"end\": 1.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.1, \"start\": 60.0, \"end\": 61.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.3, \"start\": 180.0, \"end\": 181.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.5, \"start\": 300.0, \"end\": 301.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.7, \"start\": 420.0, \"end\": 421.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}, {\"at\": 0.9, \"start\": 540.0, \"end\": 541.88, \"frames\": 48, \"captions\": false, \"interlacedFrames\": 0, \"repeatFrames\": 0, \"keyframeBefore\": true}], \"duration\": 600.0, \"span\": {\"start\": 0.0, \"end\": 600.0}, \"ffprobe\": \"ffprobe version n7.1.5-12-g1fdbca85aa-20260731\", \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"captionStreams\": 0, \"offList\": [], \"gop\": 2.0, \"scan\": {\"form\": 4, \"codec\": \"h264\", \"complete\": true, \"captions\": false, \"packets\": 14000, \"span\": {\"start\": 0.0, \"end\": 560.0}, \"hdr10plus\": false, \"sizeBytes\": 300000000, \"qh1\": \"sha256:11c73e36067d3e6b2b193b5ee435080db1467ec94972b2bccbde8425d9480bfc\", \"sha256\": \"sha256:e8671610daa5dc152578d9bfe8e25346aa73fa600f908b235f55bf51d0eb5a05\", \"endsAt\": 300000000, \"chapters\": 0, \"firstFrame\": {\"primaries\": \"bt709\", \"transfer\": \"bt709\", \"matrix\": \"bt709\", \"sideData\": []}}, \"scanOf\": {\"container\": \"matroska,webm\", \"stream\": 0, \"streams\": 1}}}",
+  "sizeBytes": 300000000,
+  "verdict": "not known"
+ },
  "start-places-no-frame": {
   "durationMs": 600000,
   "probe": {

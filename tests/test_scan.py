@@ -5,8 +5,11 @@ is test_scan_reference's."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -70,8 +73,12 @@ class Tools:
                              f"sys.stderr.write({err!r}); sys.exit({code})")  # fmt: skip
         return self
 
+    def said(self) -> str:
+        args = self.dir / "args"
+        return args.read_text() if args.exists() else ""
+
     def runs(self, name: str) -> list[list]:
-        lines = (self.dir / "args").read_text().splitlines()
+        lines = self.said().splitlines()
         return [x[1:] for x in map(json.loads, lines) if x[0] == name]
 
     def scan(self, path: Path | None = None, **how: Any) -> scan.PacketScan:
@@ -124,6 +131,11 @@ def test_a_whole_scan_says_what_the_plan_asks_of_one(tools) -> None:
     if sys.platform == "linux":
         assert space == bounds["addressSpaceMiB"] << 20
     assert args[args.index("-i") + 1].startswith("/dev/fd/") and str(tools.file) not in args
+    # read as the container the probe found, and every packet of it handed on,
+    # those before the first keyframe and those of a time below nothing too
+    assert args[args.index("-i") - 3 : args.index("-i")] == ["-f", "matroska", "-copyts"]
+    assert args.count("-copyinkf") == 2
+    assert [args[n + 1] for n, x in enumerate(args) if x == "-copypriorss"] == ["1", "1"]
     # and its ffprobes by a window's
     assert {x[2] for x in tools.runs("ffprobe")} == {rec.CAPTION_BOUNDS["cpuS"]}
 
@@ -158,10 +170,35 @@ def test_no_packet_no_picture_and_no_probe_are_no_scan(tools) -> None:
                           "the plan knows no caption signature of vc1")):  # fmt: skip
         s = tools.probe({**PROBE, "streams": streams}).scan()
         assert (s.record, s.error) == (None, why)
-    s = tools.probe(body="sys.stderr.write('Invalid data'); sys.exit(1)").scan()
-    assert (s.record, s.error) == (None, "ffprobe can't read its file: Invalid data")
-    s = tools.scan(tools.dir)
-    assert (s.record, s.error) == (None, "no file to read: it is no regular file")
+    answered = f"print(json.dumps({PROBE!r})); sys.exit(1)"  # and failed all the same
+    for body, why in (("sys.stderr.write('Invalid data'); sys.exit(1)", "Invalid data"),
+                      (answered, "it gave no answer")):  # fmt: skip
+        s = tools.probe(body=body).scan()
+        assert (s.record, s.error) == (None, f"ffprobe can't read its file: {why}")
+    pipe = tools.dir / "pipe.mkv"  # opened, it would wait for a writer for ever
+    os.mkfifo(pipe)
+    for path in (tools.dir, pipe):
+        s = tools.scan(path, timeout=20)
+        assert (s.record, s.error) == (None, "no file to read: it is no regular file")
+
+
+def test_a_listing_that_does_not_end_is_none(tools, monkeypatch) -> None:
+    """Every line of it that came can be read, and more may come."""
+    monkeypatch.setattr(scan_child, "LISTED_S", 0.5)
+    tools.ffmpeg(body="import subprocess\nsubprocess.Popen(['/bin/sleep', '8'], pass_fds=("
+                      "int(a[-1].split(':')[1]),), stdout=subprocess.DEVNULL, "
+                      "stderr=subprocess.DEVNULL)")  # fmt: skip
+    with pytest.raises(scan_child.Cut, match="the listing of its packets can't be read whole"):
+        here(tools, monkeypatch)
+
+
+def here(tools: Tools, monkeypatch) -> dict[str, Any]:
+    """The scan in this process, its answer."""
+    beat, out = scan_child.Beat(), {}
+    monkeypatch.setattr(beat, "line", lambda body: None)
+    file = scan_child.File(str(tools.file), beat)
+    scan_child.scan(file, str(tools.dir / "ffprobe"), str(tools.dir / "ffmpeg"), out)
+    return out
 
 
 def test_a_signature_ends_the_scan_there(tools) -> None:
@@ -193,6 +230,22 @@ def test_the_first_frame_is_looked_for_further_and_may_be_none(tools) -> None:
     assert tools.probe(body=late).scan().record["firstFrame"]["primaries"] == "bt709"
     s = tools.probe(frames=()).scan()
     assert s.record["complete"] and "firstFrame" not in s.record
+
+
+@pytest.mark.parametrize(("body", "why", "storage"), [
+    # it says so and answers all the same, of the disk or not; it says
+    # nothing; it is killed
+    ("sys.stderr.write('Input/output error')", "Input/output error", True),
+    ("sys.stderr.write('partial file')", "partial file", False),
+    ("sys.stderr.write('partial file'); print('{}'); sys.exit()", "partial file", False),
+    ("sys.stderr.write('Invalid data found'); sys.exit(1)", "Invalid data found", False),
+    ("sys.exit(1)", "ffprobe gave no answer", False),
+    ("os.kill(os.getpid(), 9)", "ffprobe gave no answer", False),
+], ids=["disk", "partial", "no frame", "said", "exit", "killed"])  # fmt: skip
+def test_a_first_frame_that_can_t_be_read_is_no_whole_scan(tools, body, why, storage) -> None:
+    s = tools.probe(body=f"if '-show_frames' in a:\n    {body}").scan()
+    assert s.record == CUT and s.storage is storage
+    assert s.error == f"its first frame could not be read: {why}"
 
 
 # ------------------------------------------------- the disk, and the file
@@ -256,18 +309,29 @@ def failing(walk: Any, broken: list) -> Any:
     # the same size, and its time set back: the bytes at its end tell
     "st = os.stat({0!r}); f = open({0!r}, 'r+b'); f.seek(-1, 2); f.write(b'M'); f.close(); "
     "os.utime({0!r}, ns=(st.st_atime_ns, st.st_mtime_ns))",
-], ids=["longer", "in place"])  # fmt: skip
+    # its ends too are as they were: only the time of its last change tells
+    "st = os.stat({0!r}); f = open({0!r}, 'r+b'); f.seek(500_000); f.write(b'M'); f.close(); "
+    "os.utime({0!r}, ns=(st.st_atime_ns, st.st_mtime_ns))",
+    # another put at its path: the one read is no longer the original
+    "open({0!r} + '.new', 'wb').write(b'another film'); os.replace({0!r} + '.new', {0!r})",
+], ids=["longer", "in place", "in its middle", "replaced"])  # fmt: skip
 def test_a_file_that_changes_under_the_scan_gives_no_whole_scan(tools, how) -> None:
+    tools.file.write_bytes(FILM + bytes(1_000_000))
     s = tools.ffmpeg(body=how.format(str(tools.file))).scan()
     assert s.record == CUT and s.changed and s.error.startswith("the file changed")
 
 
 def test_a_file_put_at_the_path_meanwhile_is_never_the_one_read(tools) -> None:
-    other = tools.dir / "other.mkv"
-    other.write_bytes(b"another film")
-    s = tools.ffmpeg(body=f"os.replace({str(other)!r}, {str(tools.file)!r})").scan()
+    """The folder of the one read is another's by then, and it is as it was."""
+    folder = tools.dir / "films"
+    folder.mkdir()
+    film = tools.file.rename(folder / tools.file.name)
+    tools.ffmpeg(body=f"os.rename({str(folder)!r}, {str(tools.dir / 'aside')!r})\n"
+                      f"os.mkdir({str(folder)!r})\n"
+                      f"open({str(film)!r}, 'wb').write(b'another film')")  # fmt: skip
+    s = tools.scan(film)
     assert s.record["complete"] and s.record["sizeBytes"] == len(FILM)
-    assert tools.file.read_bytes() == b"another film"
+    assert film.read_bytes() == b"another film"
 
 
 # ------------------------------------------- its bounds, and what ends it
@@ -309,11 +373,42 @@ def test_a_stop_ends_a_scan_at_once(tools) -> None:
 
 
 def test_a_scan_whose_process_breaks_says_so(tools, monkeypatch) -> None:
-    s = tools.ffmpeg(body="os.kill(os.getppid(), 9)").scan()
+    s = tools.ffmpeg(body="os.kill(os.getppid(), 9); time.sleep(60)").scan()
     assert s.record is None and s.error.startswith("the scan ended without an answer (exit -9)")
+    assert ended(tools.runs("ffmpeg")[-1][-1])  # and leaves nothing it had started
+    # one that answered, and ended badly all the same
+    python = tools.dir / "python"
+    python.write_text(f'#!/bin/sh\n{sys.executable} "$@"\nexit 3\n')
+    python.chmod(0o755)
+    tools.ffmpeg()
+    monkeypatch.setattr(sys, "executable", str(python))
+    s = tools.scan()
+    assert (s.record, s.of, s.identity) == (None, None, None)
+    assert s.error == "the scan ended without an answer (exit 3): it said nothing"
     monkeypatch.setattr(sys, "executable", "/nowhere/python")
     s = tools.scan()
     assert s.record is None and s.error.startswith("the scan could not start")
+
+
+def test_a_scan_ends_itself_where_its_worker_is_gone(tools) -> None:
+    tools.ffmpeg(body="while True:\n    os.write(int(a[-1].split(':')[1]), "
+                      "b'0, 0, 0, 4, 1, 0x0\\n'); time.sleep(.1)")  # fmt: skip
+    p = subprocess.Popen(
+        [sys.executable, "-m", "analyzer.pipelines.scan_child", str(tools.file),
+         str(tools.dir / "ffprobe"), str(tools.dir / "ffmpeg")],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, "PYTHONPATH": scan._SRC}, start_new_session=True,
+    )  # fmt: skip
+    try:
+        until = time.monotonic() + 20
+        while time.monotonic() < until and '["ffmpeg"' not in tools.said():
+            time.sleep(0.05)
+        [run] = tools.runs("ffmpeg")
+        p.stdout.close()  # nobody listens any more
+        assert p.wait(timeout=10) == -signal.SIGKILL and ended(run[-1])
+    finally:
+        with contextlib.suppress(OSError):
+            os.killpg(p.pid, signal.SIGKILL)
 
 
 def test_only_the_pipeline_s_ffmpeg_scans(tools, tmp_path, monkeypatch) -> None:

@@ -516,7 +516,9 @@ class KatalogClient:
     #     404 no captions backfill (an older catalog), 503 its migration missing
     #   PUT /api/captions/sources/{sourceId}
     #     {"token", "original": READ}                    what the read found
-    #     {"token", "released": true}                    given back unread
+    #     {"token", "released": true, "reason", "seconds"?}
+    #                                                    given back, no result:
+    #         "stopping", "away", or "deadline" with the seconds it ran
     #   and, for the scan of every packet, which the catalog asks of one
     #   original at a time (the README's "The scan of every packet" is that
     #   contract; a catalog without it never asks, and is never sent any of it):
@@ -635,10 +637,14 @@ class KatalogClient:
         be asked)."""
         return self._put_captions(job, {"token": job.token, "original": _captions_read(original)})
 
-    def release_captions(self, job: CaptionsJob) -> bool:
-        """Give an original the captions backfill handed out back unread.
-        Best-effort."""
-        return _taken(self._put_captions(job, {"token": job.token, "released": True}))
+    def release_captions(self, job: CaptionsJob, reason: str, seconds: int | None = None) -> bool:
+        """Give an original the captions backfill handed out back with no
+        result: reason is "stopping", "deadline" (seconds: how long it ran, 0
+        where it was not started) or "away". Best-effort."""
+        body = {"token": job.token, "released": True, "reason": reason}
+        if seconds is not None:
+            body["seconds"] = seconds
+        return _taken(self._put_captions(job, body))
 
     def hold_captions(self, job: CaptionsJob, timeout: float) -> int | None:
         """Say that the scan of a handed-out original goes on, so its lease

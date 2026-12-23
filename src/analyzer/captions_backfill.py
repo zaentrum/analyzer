@@ -45,6 +45,7 @@ reported to nobody.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -80,6 +81,17 @@ REFUSED = 400
 # first).
 UNKEPT = 500
 REFUSED_KEPT = 256
+# Answers to a report with a scan that say nothing of the report itself (who
+# may ask, or that it asks too often or too slowly): it is kept as after a
+# 5xx, and the whole file is not read again for them.
+KEPT = (401, 403, 408, 429)
+# A scan is started only with this much of its window left: ten minutes, or
+# twice what its size takes at a slow storage's pace, whichever is longer.
+SCAN_LEAST_S = 600.0
+SCAN_LEAST_BYTES_S = 50e6
+# Why an original is given back with no result: the worker stops (or can't go
+# on: its tools are no longer the pipeline's), the claim's deadline, its disk.
+STOPPING, DEADLINE, AWAY = "stopping", "deadline", "away"
 # How often a claim with a scan says that its work goes on (well within the
 # shortest lease), how long that waits for its answer, and the answers that
 # say the claim is no longer this worker's.
@@ -189,7 +201,7 @@ class CaptionsBackfill:
         if job.scan:
             why = scan.refusal(self.ffmpeg)
             if why:  # it said it could when it asked: its ffmpeg changed under it
-                self._release(job, why)
+                self._release(job, STOPPING, why)
                 return
             try:
                 with _Hold(self.client, job) as self.hold:
@@ -218,14 +230,14 @@ class CaptionsBackfill:
                 if r is not None and job.scan and to_scan(r):
                     r = self._scan(job, r, deadline)
             except captions.WrongProbe:
-                self._release(job, "its ffprobe is not the pipeline's 7.1")
+                self._release(job, STOPPING, "its ffprobe is not the pipeline's 7.1")
                 raise
             except Exception as e:  # a read that broke is reported failed, never left
                 log.exception("captions.backfill_read_broke", source_id=job.source_id,
                               error=str(e)[:300])  # fmt: skip
                 name = captions.probe(self.ffprobe).name
                 if not name:
-                    self._release(job, "its read broke, and its ffprobe can't be named")
+                    self._release(job, STOPPING, "its read broke, and its ffprobe can't be named")
                     return
                 r = captions.CaptionsRead(
                     path=job.path, ok=False, probe=name, unreadable=True,
@@ -240,7 +252,7 @@ class CaptionsBackfill:
             # no result without the ffprobe that read it
             log.error("captions.backfill_unnamed_ffprobe", source_id=job.source_id,
                       ffprobe=self.ffprobe)  # fmt: skip
-            self._release(job, "its read can't name its ffprobe")
+            self._release(job, STOPPING, "its read can't name its ffprobe")
             return
         # not "none", and no failed read or scan, of a disk that went
         if self._failed_reads.lost(job.source_id, job.path, failed_for(r)):
@@ -264,14 +276,21 @@ class CaptionsBackfill:
                 log.warning("captions.backfill_report_failed", source_id=job.source_id,
                             status=status)  # fmt: skip
                 return
-        if status == UNKEPT or r.scan is not None and (status is None or status > UNKEPT):
+        if (
+            status == UNKEPT
+            or r.scan is not None
+            and (status is None or status > UNKEPT or status in KEPT)
+        ):
             # kept: the catalog hands the original out again once its lease
             # ends, and this read is what is sent then (the same file)
             self._keep_refused(job, r)
             log.warning("captions.backfill_report_unkept", source_id=job.source_id, status=status)
             return
         if status is None or status >= 400:
-            # its lease ends, and the catalog hands it out again
+            # its lease ends, and the catalog hands it out again; a report
+            # with a scan that is not taken for good is not sent again
+            if r.scan is not None:
+                self.refused.pop(job.source_id, None)
             log.warning("captions.backfill_report_failed", source_id=job.source_id, status=status)
             return
         self.refused.pop(job.source_id, None)
@@ -305,8 +324,7 @@ class CaptionsBackfill:
             ffprobe=self.ffprobe,
             duration_ms=job.duration_ms,
         )
-        if r.interrupted or (r.timed_out and cut):
-            self._release(job, r.error or "")
+        if self._ended(job, r, r.timed_out and cut, r.seconds):
             return None
         return r
 
@@ -315,17 +333,29 @@ class CaptionsBackfill:
     ) -> tuple[float, bool] | None:
         """How long work on job may take: limit, or as long as its claim's
         deadline leaves (True: it cuts it); None where the original is given
-        back instead."""
+        back instead, not started: the worker stops, or the deadline is too
+        near for a read, or for the scan the item asks for."""
         if self._stops():
-            self._release(job, "the worker stops")
+            self._release(job, STOPPING, "the worker stops")
             return None
         if deadline is None:
             return limit, False
         left = deadline - time.time()
-        if left < MIN_READ_S:
-            self._release(job, "its deadline is too near")
+        if left < (scan_least(job.path) if job.scan else MIN_READ_S):
+            self._release(job, DEADLINE, "its deadline is too near", 0)
             return None
         return min(left, limit), left < limit
+
+    def _ended(
+        self, job: CaptionsJob, work: captions.CaptionsRead | scan.PacketScan, cut: bool, ran: float
+    ) -> bool:
+        """Whether work on job was ended by the worker's stop, or after ran
+        seconds by the claim's deadline (cut): then it is given back."""
+        if work.interrupted:
+            self._release(job, STOPPING, work.error or "")
+        elif cut:
+            self._release(job, DEADLINE, work.error or "", max(1, math.ceil(ran)))
+        return work.interrupted or cut
 
     def _scan(
         self, job: CaptionsJob, r: captions.CaptionsRead, deadline: float | None
@@ -342,10 +372,11 @@ class CaptionsBackfill:
         limit, cut = bound
         s = scan.scan(job.path, ffprobe=self.ffprobe, ffmpeg=self.ffmpeg, timeout=limit,
                       stop=self._stops)  # fmt: skip
-        if s.interrupted or (s.timed_out and cut and s.seconds >= limit):
-            self._release(job, s.error or "")
+        over = s.timed_out and cut and s.seconds >= limit
+        if self._ended(job, s, over, r.seconds + s.seconds):
             return None
-        if s.changed or (s.identity is not None and s.identity != r.identity):
+        # a whole scan names its file; one that never opened it can't
+        if s.changed or (s.identity != r.identity and (s.identity or not s.error)):
             return captions.CaptionsRead(
                 path=r.path, ok=False, probe=r.probe, unreadable=True, transient=True,
                 file_size=r.file_size, seconds=r.seconds + s.seconds,
@@ -368,14 +399,17 @@ class CaptionsBackfill:
         while its root is not there."""
         if not media.there(job.path):
             self._blocked = media.root_of(job.path)
-        self._release(job, "its disk is not there, or failed the read")
+        self._release(job, AWAY, "its disk is not there, or failed the read")
 
-    def _release(self, job: CaptionsJob, why: str) -> None:
+    def _release(self, job: CaptionsJob, reason: str, why: str, seconds: int | None = None) -> None:
+        """Give an original back with no result: reason, and the seconds it
+        ran, for the catalog; why for the log."""
         if self._lost():  # not this worker's to give back
             log.warning("captions.backfill_claim_lost", source_id=job.source_id)
             return
-        self.client.release_captions(job)
-        log.info("captions.backfill_released", source_id=job.source_id, why=why)
+        self.client.release_captions(job, reason, seconds)
+        log.info("captions.backfill_released", source_id=job.source_id, reason=reason, why=why,
+                 seconds=seconds)  # fmt: skip
 
     def _keep_refused(self, job: CaptionsJob, r: captions.CaptionsRead) -> None:
         """Keep a read the catalog failed to keep, with the identity of the
@@ -421,15 +455,26 @@ class _Hold:
 
 def failed_for(r: captions.CaptionsRead) -> str | None:
     """Why a read, or its scan, failed, for media to tell whether the disk
-    failed it; None where it did not, or it shows captions all the same. The
+    failed it; None where it did not, or it shows captions all the same. Of a
+    read with a scan it is the scan's failure: its windows failed nowhere, and
+    an error they have (HEVC's: they can't tell) is not of the disk. The
     scan has told an error of the disk already, from the errors of its own
     reads too (storage): it is said in the disk's own words."""
     s = r.scan
     if r.captions or (s is not None and s.record and s.record["captions"]):
         return None
-    if r.error or s is None:
+    if s is None:
         return r.error
     return "Input/output error" if s.storage else s.error
+
+
+def scan_least(path: str) -> float:
+    """How much of its window the scan of this original needs to be started."""
+    try:
+        size = os.stat(path).st_size
+    except OSError:  # the read says so
+        size = 0
+    return max(SCAN_LEAST_S, 2 * size / SCAN_LEAST_BYTES_S)
 
 
 def to_scan(r: captions.CaptionsRead) -> bool:

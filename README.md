@@ -565,13 +565,14 @@ minutes for a catalog without the backfill, or one that fails the claim), a
 second at least between two claims; a claim's answer is waited for 60 s. A
 read is started only up to 10 s before its claim's deadline and runs no
 longer than it; one the deadline cuts short, or the analyzer's stop, gives
-the original back (`{"released": true}`). A report the catalog can't take
+the original back (`{"released": true, "reason": …}`, the reasons [as for a
+scan](#the-contract-with-the-catalog)). A report the catalog can't take
 (400) is never sent again as it is: it is reported at once, with the same
 claim's token, as a failed read in its place (`{"error": "the catalog
 refused its report (400): …", "ffprobe", "sizeBytes"}`), and the original
 is read again when the catalog hands it out again. A read the catalog failed
 to keep (500) is kept, with the
-identity of the file it read (inode, time, size, qh1): when the catalog hands the same original out
+identity of the file it read (inode, times, size, qh1): when the catalog hands the same original out
 again, and the file is still that file, the kept read is sent again and the
 file not read again (256 such reads at most, the oldest let go first). A
 read that names no span - its start window placed no frame, so it measured
@@ -594,9 +595,10 @@ the backfill sends is held to `tests/captions-reports.json`
 (`tests/test_captions_wire.py`): for each kind of read - windows that show
 none and captions, a long group of pictures, a picture that starts late, a
 short picture read whole, HEVC not known and HEVC with captions, a failed
-window, reads that failed as a whole - the body of its PUT as sent, the
-stored probe, record length and file size the catalog holds it to, and what
-the analyzer means by it (`none`, `captions`, `unscanned` or `not known`).
+window, reads that failed as a whole, scans of every packet, originals given
+back - the body of its PUT as sent, the stored probe, record length and file
+size the catalog holds it to, and what the analyzer means by it (`none`,
+`captions`, `unscanned`, `not known` or `given back`).
 A test of the catalog's can take those bodies through its own handler.
 `CAPTIONS_REPORTS_WRITE=1` writes the fixture again.
 
@@ -805,7 +807,9 @@ what its path names by then:
 3. the sha256 of the whole file; where the film ends in it (`endsAt`); a
    Matroska file's `chapters`; what its first frame says of its light
    (`firstFrame`, with ffprobe 7.1);
-4. its size, time, inode and qh1 again: the same, or the scan is none.
+4. its size, times (the ctime too, which nothing sets back), inode and qh1
+   again: the same, or the scan is none. A file renamed, linked or given other
+   rights meanwhile counts as changed too, and is scanned again.
 
 The signatures, the look for them, the walk through a container, the qh1 and
 the choice of the picture are the library schemas' own code, vendored byte for
@@ -813,20 +817,24 @@ byte as `libv2_records.py` and pinned by its sha256, as the plan is. The run,
 the listing and the bounds are the analyzer's. `tests/test_scan_reference.py`
 runs that reference's scan and this one over the same files (`tests/scan_clips.py`:
 every container and codec of the plan, every form of captions, and files that
-are cut, damaged, joined and padded) and wants the same record of each, and
-wants the reference's deletion check to take a report of a film without
-captions.
+are cut, damaged, joined and padded) and wants the same record of each (but
+where this one is stricter, below), and wants the reference's deletion check to
+take a report of a film without captions.
 
 Beyond the reference, a scan that is not complete says why, and an error of a
-read of the file always ends it: the reference leaves out what it could not
-read (`endsAt`, `firstFrame`), which keeps the original as well.
+read of the file always ends it. So does an ffprobe that fails on its first
+frame, or says anything there, as in a window: of a packet the disk failed to
+give, it may say "partial file" and show a later frame. The reference leaves
+out what it could not read (`endsAt`, `firstFrame`) and calls the scan
+complete.
 
 A scan runs in a process of its own at nice 10 (`pipelines/scan_child.py`), so
 the consumer and the health endpoint never wait for it, and one that hangs on
 a disk hangs alone. The plan's bounds hold: one thread, 1,280 MiB of address
 space and 7,200 s of CPU for each process, ended where nothing gets on for
 120 s and after 21,600 s as a whole. A stop ends it, with all it started,
-within a second.
+within a second. A scan's process that breaks takes its ffmpeg with it, and one
+whose worker is gone ends itself when it next says that it gets on.
 
 Measured on made files of 3 GB (10 min of 1080p H.264 and HEVC at 40 Mbit/s,
 in Matroska, MP4 and a transport stream), on a shared workstation with the
@@ -845,28 +853,66 @@ VC-1).
 
 #### The contract with the catalog
 
+**A scan that is `complete` and shows no captions is not "none".** A file that
+was cut, joined, padded or partly zeroed can give `complete: true`,
+`captions: false` and no `scanError`: every packet ffmpeg found was read, which
+says nothing of what it did not find. Only the schemas' deletion check decides
+(`scan_tells_none`, and `read_tells_none` with the windows): `endsAt` is the
+file's size, `packets` and `span` cover the picture the record describes, and
+the size, the qh1 and the `sha256` are the record's. Never take a shorter way.
+`tests/captions-reports.json` has two such scans that tell nothing.
+
 The catalog asks for a scan through the captions backfill; there is no path of
 its own. A catalog that doesn't know it needs nothing changed: it never sends
-`scan`, and is sent nothing of the below but one key of the claim and `qh1`,
-which it doesn't read.
+`scan`, and is sent nothing of the below but keys it doesn't read (`scan` in
+the claim, `qh1` in a report, `reason` and `seconds` of an original given back).
+
+What this worker sends and does:
 
 | | |
 |---|---|
 | **claim** `POST /api/captions/claim` | `{"worker", "limit": 1, "scan": true}`: this worker can make a scan. The key is missing where it can't (an older analyzer, no ffmpeg 7.1): never hand such a worker one |
 | **request** (an item of the answer) | the item as ever, and `"scan": true`. Only the JSON value `true` asks. Hand it out only where a deletion of that original is considered |
-| **`deadline`** of the answer | for a claim with a scan the end of the window, or left out: never the lease's end, which moves (below). The scan is ended there |
-| **lease** | `PUT /api/captions/sources/{sourceId}` `{"token", "scanning": true}`, at once and every 60 s until the report, waited for 10 s. Answer 200 and let the lease begin again: 5 minutes are enough, whatever the file's size. Work that hangs for good says it for 8 h at most, and its lease ends |
-| **lost** | answer that PUT 404, 409 or 410 where the claim is no longer this worker's: it ends the scan at once, and reports nothing. Any other answer, and none, ends nothing. One that comes after the claim's report changes nothing: answer 409 |
+| **`deadline`** of the answer | for a claim with a scan the end of the window, or left out: never the lease's end, which moves (below). A running scan is cut there: it protects the storage's busy hours. None is started with less than 10 minutes left, or less than twice the file's size at 50 MB/s where that is longer |
+| **going on** | `PUT /api/captions/sources/{sourceId}` `{"token", "scanning": true}`, at once and every 60 s until the report, waited for 10 s. Work that hangs for good says it for 8 h at most, and its lease ends. Answered 404, 409 or 410 it ends the scan at once, and reports nothing. Any other answer, and none, ends nothing |
 | **answer** | the PUT of a read, `{"token", "original": {…}}`, with `qh1` beside `sizeBytes` and the keys below |
-| **given back** | `{"token", "released": true}`: the analyzer stops, the deadline came, or [its disk](#the-originals-disk) is away, gives no answer or failed the scan (three times in a row at most while it is there; then a `scanError`). No failure of the title: it is handed out again as if never claimed. Only `MEDIA_ROOTS` tells a disk that is away: without it, that is a `scanError` too |
-| **one at a time** | a worker scans one original, and claims nothing while it does. Of several workers the catalog keeps the count: one scan at a time over all of them, as each reads its disk as fast as it can |
+| **given back** | `{"token", "released": true, "reason", "seconds"}`, no failure of the title and no result; `reason` as below |
+| **one at a time** | a worker scans one original, and claims nothing while it does |
+
+| `reason` | |
+|---|---|
+| `stopping` | the analyzer stops, or can't go on: its ffmpeg or its ffprobe is no longer the pipeline's 7.1. No `seconds` |
+| `deadline` | the deadline came. `seconds` is how long the work ran, in whole seconds, 1 at least; 0 where it was not started, as too little of the window was left |
+| `away` | [its disk](#the-originals-disk) is away, gives no answer or failed the scan (three times in a row at most while it is there; then a `scanError`). Only `MEDIA_ROOTS` tells a disk that is away: without it, that is a `scanError` too. No `seconds` |
+
+What the catalog has to do:
+
+- **The lease** of a claim with a scan is 5 minutes at least, whatever its
+  setting for ordinary reads says, and each `scanning` begins it again.
+- **A lapsed token** nobody else got since: the `scanning` revives it (200),
+  and a late report with it is taken. One another worker got: 409. A `scanning`
+  that comes after the claim's report changes nothing: 409.
+- **One scan at a time** in the whole installation, however many workers ask,
+  as each reads its disk as fast as it can. It takes a place of the in-flight
+  limit like any title, and does not count against the hourly rate twice.
+- **An original given back** waits as ever (15 minutes) before it is handed out
+  again. `away` counts for nothing, ever, and neither does `deadline` with
+  `seconds` 0.
+- **A scan that ran out** (`deadline`, `seconds` above 0) is handed out again
+  only at the start of a window, and only where the window left is longer than
+  those `seconds`. After three such the title is listed as too long for its
+  window, and no longer handed out for a scan.
+- **A scan that failed** (`scanError`) is stored as its reason and a count,
+  never as a scan record. After three the title is listed, and not handed out
+  for a scan again until somebody asks for it or its file changes. Each costs
+  reading the whole file twice.
 
 The report of a scan, in `original`:
 
 | key | |
 |---|---|
 | `qh1` | of the file the windows were read of, as `file.fixity.qh1`; every read that didn't fail says it now, scan or not |
-| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `complete` or `captions` is true |
+| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions |
 | `scanOf` | `{"container", "stream", "streams"}`: what the probe of the file just read says it is, the picture's index and the number of its streams. Hold it to the stored probe before the scan is believed: `endsAt` was told by it |
 | `scanError` | why there is no complete scan. With it `scan` is missing, or its `complete` is false |
 
@@ -874,20 +920,22 @@ The report of a scan, in `original`:
   enough already. They show captions, one failed, or the read failed or found
   the file off the closed lists. It is an ordinary report; the original stays,
   and a scan would not change that.
-- **None** is told only by the deletion check, from the windows *and* a scan
-  that is complete, both of the record's size and qh1. `captionsKnown: false`
-  of an HEVC read is the windows' word alone and stands beside a complete scan.
+- **`captionsKnown: false`** of an HEVC read is the windows' word alone and
+  stands beside a complete scan.
 - **`captions: true`** in a scan is enough on its own, however far it came.
-- **`scanError`** is a failure of this original: count it, wait longer each
-  time, and stop asking after a few, as each costs reading the whole file
-  twice. The original stays.
 - **`error`** "the file changed while it was read": no result, neither of its
   windows nor of its scan. Take the original's record anew before the next one.
-- **A report that is not taken** (500 and above, or no answer) is kept in the
-  analyzer's memory and sent again, with the new token, when the same original
-  is handed out again for a scan and is still the same file (its qh1 too).
-  Nothing is read again for it. A 400 is reported as a failed read, as ever.
+- **A report that is not taken**: answered 401, 403, 408, 429 or 500 and above,
+  or not at all, it is kept in the analyzer's memory and sent again, with the
+  new token, when the same original is handed out again for a scan and is still
+  the same file (its qh1 and its ctime too). Nothing is read again for it. A
+  400 is reported as a failed read, as ever; that, 404, 409, 410 and 413 lose
+  the scan.
 - **The body** of a report with a scan is some 3 KiB.
+- **To test with**: `tests/captions-reports.json` has the bodies as they are
+  sent: a scan that tells none (H.264, and HEVC), one with captions, two with
+  `scanError`, the two named above, and an original given back with each
+  reason. `verdict` says what each means.
 
 Reads made by an analyzer before this one say no `qh1` and have no scan. What
 they found stays found: captions, fields, a file off the lists. Where they

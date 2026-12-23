@@ -55,9 +55,9 @@ class PacketScan:
     complete, captions, ...}; None where not a packet was read, or it was
     ended), what it was made of by the probe of the very file it read (of:
     {container, stream, streams}), that file's identity (identity: device,
-    inode, size, time, qh1), and why it is not complete (error), where it isn't: ended for
-    its time (timed_out), stopped (interrupted), for the disk (storage), or as
-    the file was another after it (changed)."""
+    inode, size, time, qh1, ctime), and why it is not complete (error), where
+    it isn't: ended for its time (timed_out), stopped (interrupted), for the
+    disk (storage), or as the file was another after it (changed)."""
 
     record: dict[str, Any] | None = None
     of: dict[str, Any] | None = None
@@ -121,7 +121,8 @@ def scan(
         r.start()
     while True:
         try:
-            p.wait(timeout=POLL_S)
+            if p.wait(timeout=POLL_S) != 0:
+                _end(p)  # it broke: what it had started goes with it
             break
         except subprocess.TimeoutExpired:
             now = time.monotonic()
@@ -151,7 +152,7 @@ def _end(p: subprocess.Popen) -> None:
     waits on a disk) is left behind, never waited for."""
     try:
         os.killpg(p.pid, signal.SIGKILL)
-    except OSError:
+    except OSError:  # nothing of it is left, or it can't be reached so
         p.kill()
     try:
         p.wait(timeout=5)

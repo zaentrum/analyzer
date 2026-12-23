@@ -36,12 +36,14 @@ import time
 from typing import Any
 
 from .. import libv2_records as rec
+from .captions import told_of
 from .chapters import STORAGE_ERRORS
 
 PLAN = rec.CAPTION_SCAN
 NICE = 10
 BEAT_S = 1.0  # how often a line at most says the scan gets on
 SAID_LINES = 20  # what is kept of what ffmpeg says
+LISTED_S = 60.0  # how long the end of its listing is waited for once it is gone
 NO_PTS = -1 << 63  # how a listing writes a packet without a presentation time
 
 _TIMEBASE = re.compile(rb"#tb 0: ([0-9]+)/([0-9]+)\s*$")
@@ -126,9 +128,10 @@ class File:
             raise Cut(f"its file could not be read: {self.lost.strerror or self.lost}",
                       storage=True)  # fmt: skip
 
-    def identity(self) -> tuple[int, int, int, int, str]:
-        """Its device, inode, size, time and qh1, each of the open file."""
-        told = rec.file_identity(self)
+    def identity(self) -> tuple[int, int, int, int, str, int]:
+        """Its device, inode, size, time and qh1, each of the open file, and
+        the time of its last change of any kind (captions.told_of)."""
+        told = told_of(self)
         self.check()
         if told is None:
             raise Cut("its file could not be read", storage=True)
@@ -211,15 +214,19 @@ def probed(file: File, ffprobe: str) -> dict[str, Any]:
 
 def first_frame(file: File, name: str, index: int, ffprobe: str) -> dict[str, Any] | None:
     """What the first decoded frame of the picture says of its light (the
-    plan's firstFrame); None where none is decoded."""
+    plan's firstFrame); None where every look ends well and none is decoded.
+    A look that fails, or says anything, is Cut, as a window's is: of an MP4
+    whose packet the disk failed to give, ffprobe says "partial file", exits 0
+    and shows no frame, or a later one. The reference passes over that."""
     for packets in PLAN["firstFrame"]:
         p = run([ffprobe, "-v", "error", "-threads", str(rec.CAPTION_BOUNDS["threads"]),
                  *form(name), "-select_streams", str(index), "-read_intervals", f"%+#{packets}",
                  "-show_frames", "-show_entries", rec.LIGHT_ENTRIES, "-of", "json", file.arg],
                 file)  # fmt: skip
-        if STORAGE_ERRORS.search(said := words(p.stderr)):
-            raise Cut("its first frame could not be read", said)
-        if p.returncode == 0 and (frames := rec.frames_of(p)):
+        said = words(p.stderr)
+        if p.returncode != 0 or said:
+            raise Cut("its first frame could not be read", said or "ffprobe gave no answer")
+        if frames := rec.frames_of(p):
             f = frames[0]
             sides = [str(rec.gate_dict(x).get("side_data_type") or "")
                      for x in rec.gate_list(f.get("side_data_list"))]  # fmt: skip
@@ -290,7 +297,7 @@ def copy(file: File, name: str, index: int, codec: str,
     p.stdout.close()  # type: ignore[union-attr]
     code = p.wait()
     for r in readers:
-        r.join(timeout=60)
+        r.join(timeout=LISTED_S)
     why = None
     if found:
         pass

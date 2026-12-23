@@ -10,6 +10,7 @@ and the windows placed over the picture's own presentation span."""
 from __future__ import annotations
 
 import json
+import os
 import signal
 import sys
 from pathlib import Path
@@ -193,6 +194,55 @@ def test_a_file_that_changes_while_it_is_read_fails_the_read(fake_ffprobe, origi
     assert r.error == (
         "the file changed while it was read (its inode, its time, its size or its ends)"
     )
+
+
+CHANGED = "the file changed while it was read (its inode, its time, its size or its ends)"
+
+
+@pytest.mark.parametrize("at", [0, 150_000_000], ids=["its ends", "its middle"])
+def test_a_file_written_over_in_place_fails_the_read(
+    fake_ffprobe, original, monkeypatch, at
+) -> None:
+    """Its size and its time are as they were: its ends tell, and where they
+    are the same, the time of its last change of any kind."""
+
+    def writes(*args):
+        st = original.stat()
+        with original.open("r+b") as f:
+            f.seek(at)
+            f.write(b"another")
+        os.utime(original, ns=(st.st_atime_ns, st.st_mtime_ns))
+        return captions_plan_short(*args)
+
+    captions_plan_short = captions.plan_short
+    monkeypatch.setattr(captions, "plan_short", writes)
+    r = read(fake_ffprobe(), original)
+    assert (r.ok, r.captions, r.error, r.identity) == (False, None, CHANGED, None)
+
+
+def test_another_file_at_the_path_after_the_read_fails_the_read(
+    fake_ffprobe, tmp_path, original, monkeypatch
+) -> None:
+    """The file read is as it was in every way, its folder is another."""
+    folder = tmp_path / "films"
+    folder.mkdir()
+    film = original.rename(folder / original.name)
+
+    def moves(*args):
+        folder.rename(tmp_path / "aside")
+        folder.mkdir()
+        film.write_bytes(b"another film")
+        return plan_short(*args)
+
+    plan_short = captions.plan_short
+    monkeypatch.setattr(captions, "plan_short", moves)
+    assert read(fake_ffprobe(), film).error == CHANGED
+
+
+def test_a_count_no_frame_says_is_not_known_and_no_zero(fake_ffprobe, original) -> None:
+    said = {"frames": frames(48, with_captions=False, start=60.0), "streams": [{}]}
+    r = read(fake_ffprobe().answers(said, call=6), original)
+    assert [(w.interlaced, w.repeats) for w in r.windows[:3]] == [(0, 0), (None, None), (0, 0)]
 
 
 def test_a_frame_the_read_can_t_place_in_time_fails_its_window(fake_ffprobe, original) -> None:

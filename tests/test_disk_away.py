@@ -934,7 +934,8 @@ class CaptionsCatalog:
         self.reported.append(read)
         return 200
 
-    def release_captions(self, job: CaptionsJob) -> bool:
+    def release_captions(self, job: CaptionsJob, reason: str, _seconds: int | None = None) -> bool:
+        assert reason == "away"
         self.released.append(job.source_id)
         return True
 

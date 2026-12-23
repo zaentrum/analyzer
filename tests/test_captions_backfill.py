@@ -37,6 +37,7 @@ class Catalog:
         self.asked: list[tuple[str, int, float | None]] = []
         self.put: list[tuple[CaptionsJob, captions.CaptionsRead]] = []
         self.released: list[CaptionsJob] = []
+        self.reasons: list[tuple[str, int | None]] = []
         self.takes = True
         self.refuses = 409  # what it answers a report it doesn't take
         self.answers: list[int] = []  # what it answers the next reports, in turn, first
@@ -59,8 +60,9 @@ class Catalog:
             return self.answers.pop(0)
         return 200 if self.takes else self.refuses
 
-    def release_captions(self, job: CaptionsJob) -> bool:
+    def release_captions(self, job: CaptionsJob, reason: str, seconds: int | None = None) -> bool:
         self.released.append(job)
+        self.reasons.append((reason, seconds))
         return True
 
 
@@ -478,9 +480,13 @@ def test_a_failed_read_on_the_wire_is_an_error_never_no_captions() -> None:
 
 def test_an_original_given_back_on_the_wire() -> None:
     wire = Wire()
-    assert wire.client().release_captions(job())
-    assert wire.sent == [("PUT", "/api/captions/sources/s1", {"token": "tok-1", "released": True},
-                          wire.sent[0][3])]  # fmt: skip
+    given = {"token": "tok-1", "released": True}
+    assert wire.client().release_captions(job(), "away")
+    assert wire.client().release_captions(job(), "deadline", 0)
+    assert [x[:3] for x in wire.sent] == [
+        ("PUT", "/api/captions/sources/s1", {**given, "reason": "away"}),
+        ("PUT", "/api/captions/sources/s1", {**given, "reason": "deadline", "seconds": 0}),
+    ]
 
 
 def test_no_report_is_sent_without_its_ffprobe() -> None:

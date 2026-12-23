@@ -70,17 +70,26 @@ def ours(path: Path) -> scan.PacketScan:
 
 @real
 def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> None:
-    differ, said = {}, {}
+    differ, said, frame = {}, {}, set()
     for name, path in clips.items():
         want = next(iter(rec.caption_scan(str(path), rec.ffprobe(str(path))).values()), None)
         got = ours(path)
-        if got.record != want:
+        if (got.error or "").startswith("its first frame could not be read: "):
+            # stricter than the reference: it takes what a look at the first
+            # frame shows, or shows not, whatever ffprobe says of it
+            cut = {**{k: want[k] for k in ("form", "codec", "captions")}, "complete": False}
+            assert want["complete"] and got.record == cut
+            frame.add(name)
+        elif got.record != want:
             differ[name] = (got.record, want, got.error)
         # and it says why wherever it is no whole scan
         whole = got.record is not None and (got.record["complete"] or got.record["captions"])
         assert (got.error is None) == whole, (name, got)
         said[name] = "none" if whole and not got.record["captions"] else "captions" if whole else ""
     assert differ == {}
+    # and where it is stricter no "none" is lost: the windows of such a file,
+    # which read the same packets, tell none neither
+    assert frame and not any(captions.read(str(clips[x]), ffprobe=FFPROBE).ok for x in frame)
     # the files are what their names say: nothing above holds if all of them failed
     shown = {n for n, x in said.items() if x == "captions"}
     assert shown == {
@@ -90,7 +99,7 @@ def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> N
         "h264-before-a-key.mkv", "h264-last.ts",
     }  # fmt: skip
     whole = {n for n, x in said.items() if x == "none"}
-    assert whole >= {
+    assert whole | frame >= {
         "h264.mkv", "h264.mp4", "h264.mov", "h264.ts", "h264.avi", "hevc.mkv", "hevc.mp4",
         "hevc.ts", "mpeg2.mkv", "mpeg2.ts", "mpeg2.mpg", "mpeg1.mpg", "mpeg1.mkv",
         "av1.mkv", "av1.mp4", "film.mkv", "film.mp4", "font.mkv", "edited.mp4", "pq.mkv",
