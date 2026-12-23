@@ -144,8 +144,11 @@ import array, collections, copy, datetime, hashlib, itertools, json, os, re, shu
 # codec lists (multiview: stereo3d). A record written before that says otherwise is not its probe's to the gate, until it is written
 # again. And a scan says where what it read ends only after a look at an MP4's tables and where they say its samples lie, at a Matroska
 # file's tracks and its tags' binaries and at an AVI's index, and says how many chapters a Matroska file holds and what the first frame
-# says of its light (form 4 of the plan's scan).
-LIBV2_RECORDS = 17
+# says of its light (form 4 of the plan's scan). 18: a scan of a picture's packets is complete only where two readers saw as many of them, of
+# as many bytes, where the read of its first frame got all it asked for, and where the file's bytes were hashed to its size; and a file whose
+# change time is another after a read than before it is another file, for a scan and for windows (caption_scan, file_identity). The shape of
+# a scan, its form and the plan are those of 17.
+LIBV2_RECORDS = 18
 
 NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://zaentrum.github.io/schemas/library")
 PACKAGE_DIRS = ("hls", "subs", "trickplay", "trailers")
@@ -1332,20 +1335,84 @@ LIGHT_ENTRIES = "frame=color_primaries,color_transfer,color_space:frame_side_dat
 
 
 def first_frame(opened, v):
-    """What the first decoded frame of the picture v of an open file (Opened) says of its light, as a scan keeps it (firstFrame):
-    {primaries, transfer, matrix, sideData}, its colours by ffprobe's names, null each where it says none, and the types of its side
+    """What the first decoded frame of the picture v of an open file (Opened) says of its light, as a scan keeps it (firstFrame), and what
+    was read for it: (said, [(asked, packets)]). said is {primaries, transfer, matrix, sideData}, its colours by ffprobe's names, null each where it says none, and the types of its side
     data. It is the stream's own word: a container may say another, and a probe may give the container's. It is of the first packets
     (the plan's scan, firstFrame), of more of them where those give no frame, as where the picture's first keyframe comes late; None where
-    none does, or the read failed."""
-    for packets in CAPTION_SCAN["firstFrame"]:
+    none does. packets are those the read of asked of them got, each (its size, its place in the file). ffprobe takes an error of
+    the disk for the end of the file, and says nothing of either: who asks holds them to those the file has (packets_again). None
+    where a read failed."""
+    reads = []
+    for asked in CAPTION_SCAN["firstFrame"]:
         try:
-            p = bounded_probe(["-select_streams", str(v["index"]), "-read_intervals", f"%+#{packets}", "-show_frames", "-show_entries", LIGHT_ENTRIES, "-of", "json"], opened)
-        except (OSError, subprocess.SubprocessError):
+            p = bounded_probe(["-select_streams", str(v["index"]), "-read_intervals", f"%+#{asked}", "-show_packets", "-show_frames", "-show_entries",
+                               f"packet=size,pos:{LIGHT_ENTRIES}", "-of", "json"], opened)
+            got = [x for x in json.loads(p.stdout).get("packets_and_frames") or [] if isinstance(x, dict)]
+            reads.append((asked, [(int(x["size"]), str(x.get("pos"))) for x in got if x.get("type") == "packet"]))
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
             return None
-        if p.returncode == 0 and (frames := frames_of(p)):
-            said = [str(gate_dict(x).get("side_data_type") or "") for x in gate_list(frames[0].get("side_data_list"))]
-            return {"primaries": frames[0].get("color_primaries"), "transfer": frames[0].get("color_transfer"), "matrix": frames[0].get("color_space"), "sideData": list(dict.fromkeys(said))}
-    return None
+        if p.returncode != 0:
+            return None
+        frame = next((x for x in got if x.get("type") == "frame"), None)
+        if frame is not None:
+            said = [str(gate_dict(x).get("side_data_type") or "") for x in gate_list(frame.get("side_data_list"))]
+            return {"primaries": frame.get("color_primaries"), "transfer": frame.get("color_transfer"), "matrix": frame.get("color_space"), "sideData": list(dict.fromkeys(said))}, reads
+    return None, reads
+
+
+def packets_again(opened, v, reads, until):
+    """Every packet of the picture v of an open file (Opened) as a second reader sees them, none decoded, in a read of the file of its
+    own: (how many, their bytes, whether reads, those of the first frame (first_frame), were whole: each got as many packets as it asked
+    for, or all there are, and every one of them is one of these, of its size and at its place). None where the read failed. An MP4's edit list hides none
+    of them, as in the scan. It runs under the scan's bounds, to until at most; past one it raises CaptionsTimeout."""
+    fd, bounds = opened.file.fileno(), CAPTION_SCAN["bounds"]
+    opened.file.seek(0)  # /dev/fd may share the place the file is read at
+    try:
+        p = subprocess.Popen(["ffprobe", "-v", "error", "-threads", str(bounds["threads"]), *(["-ignore_editlist", "1"] if opened.form[1:] == ["mov"] else []), *opened.form,
+                              "-select_streams", str(v["index"]), "-show_entries", "packet=size,pos", "-of", "csv=p=0", f"/dev/fd/{fd}"],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=(fd,),
+                             preexec_fn=lambda: read_bounds(bounds))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    moved, sound, packets, total = threading.Event(), True, 0, 0
+    missing = {x for _, got in reads for x in got}
+    stalled = watched(p, moved, until)
+    with p.stdout:
+        for line in p.stdout:
+            moved.set()
+            m = re.match(rb"([0-9]+),([0-9]+|N/A)\b", line)
+            if m is None:
+                sound = sound and not line.strip()
+                continue
+            packets, total = packets + 1, total + int(m.group(1))
+            if missing:
+                missing.discard((int(m.group(1)), "None" if m.group(2) == b"N/A" else m.group(2).decode("ascii")))
+    code = p.wait(timeout=60)
+    moved.set()
+    if stalled.is_set():
+        raise CaptionsTimeout(f"ffprobe listed no packet of stream {v['index']} of {opened} for {bounds['stallS']} s, "
+                              f"or was not done after {bounds['timeoutS']} s")
+    if code != 0 or not sound:
+        return None
+    return packets, total, not missing and all(len(got) == min(asked, packets) for asked, got in reads)
+
+
+def watched(p, moved, until):
+    """Kills the process p of a scan where moved is not set for the plan's stallS seconds, or at until, a time of time.monotonic(): the
+    event that says it did."""
+    stalled = threading.Event()
+
+    def watch():
+        while p.poll() is None:
+            left = until - time.monotonic()
+            if left <= 0 or not moved.wait(min(CAPTION_SCAN["bounds"]["stallS"], left)):
+                stalled.set()
+                p.kill()
+                return
+            moved.clear()
+
+    threading.Thread(target=watch, daemon=True).start()
+    return stalled
 
 
 def frames_of(p):
@@ -1527,10 +1594,12 @@ def open_original(path):
 
 def file_identity(f):
     """What says the open file f is the one it was, or None where it can't be read: its device, inode, size and time,
-    and its qh1 (qh1_of), each from the open file, never from its path."""
+    its qh1 (qh1_of), and the time of its last change (ctime), each from the open file, never from its path. Whoever writes a file over in
+    its place can set its time back, and its size and its two ends may be the same; its change time nobody sets. It moves with a new
+    name, link, mode or owner too: such a file is read again, without need."""
     try:
         st = os.fstat(f.fileno())
-        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, qh1_of(f)
+        return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, qh1_of(f), st.st_ctime_ns
     except (OSError, ValueError):
         return None
 
@@ -1784,7 +1853,7 @@ def signed(data, signature):
 def caption_scan(path, probe):
     """The scan of every packet of the picture of the file at path (picture_stream) for a closed-caption signature,
     none decoded, by the plan (its scan, CAPTION_SCAN), as a record keeps it, by its stream index: {index: {form,
-    codec, complete, packets, span, captions, hdr10plus, sizeBytes, qh1, sha256, endsAt, chapters, firstFrame}}. It reads every byte of the file, twice:
+    codec, complete, packets, span, captions, hdr10plus, sizeBytes, qh1, sha256, endsAt, chapters, firstFrame}}. It reads every byte of the file, three times:
     it is asked for only when a deletion of the original is considered, never for every analysis. Of a complete scan
     hdr10plus says whether a packet carries HDR10+ (the plan's signature of it), sha256 is the whole file's, and endsAt
     where what the packets are of ends in it (contents_end), left out where that can't be told; chapters is how many a Matroska
@@ -1801,7 +1870,9 @@ def caption_scan(path, probe):
     keyframe (-copyinkf), and those an MP4's edit list hides (-ignore_editlist). captions is true at the first
     packet that carries one, and the scan ends there. complete is true only where ffmpeg, stopping at the first
     error (-xerror), exited 0 and said nothing, its listing could be read whole, names the codec the probe gives and
-    counts exactly the bytes it handed on, and the file is the same after it as before (file_identity); packets and span ({start, end}: the first presentation
+    counts exactly the bytes it handed on; where a second reader of the file, ffprobe, lists as many packets of as many bytes
+    (packets_again), for a disk that says a file ends where it doesn't ends a reader without an error; where what was read
+    for the first frame is whole by that listing; where the file was hashed to its size; and where the file is the same after all of it as before (file_identity); packets and span ({start, end}: the first presentation
     time to the last one's end, on the file's own timeline) are kept of such a scan alone, for the gate to hold it
     to the file's length by (scan_tells_none). A scan that ended otherwise is complete false: it tells nothing.
 
@@ -1843,7 +1914,7 @@ def scan_open(original, path, probe, v, codec):
         return {}
     finally:
         os.close(handed)
-    moved, stalled, said = threading.Event(), threading.Event(), []
+    moved, said = threading.Event(), []
     until = time.monotonic() + bounds["timeoutS"]
     seen = {"packets": 0, "bytes": 0, "base": None, "codec": None, "start": None, "end": None, "sound": True}
 
@@ -1876,19 +1947,10 @@ def scan_open(original, path, probe, v, codec):
                     seen["start"] = at if seen["start"] is None else min(seen["start"], at)
                     seen["end"] = to if seen["end"] is None else max(seen["end"], to)
 
-    def watch():
-        while p.poll() is None:
-            left = until - time.monotonic()
-            if left <= 0 or not moved.wait(min(bounds["stallS"], left)):
-                stalled.set()
-                p.kill()
-                return
-            moved.clear()
-
     readers = [threading.Thread(target=f, daemon=True) for f in (errors, packets)]
     for r in readers:
         r.start()
-    threading.Thread(target=watch, daemon=True).start()
+    stalled = watched(p, moved, until)
     signatures = [signature_of(x) for x in CAPTION_SCAN["signatures"][CAPTION_SCAN["codecs"][codec]]]
     plus = [signature_of(x) for x in CAPTION_SCAN["hdr10plus"]]
     keep = max(length for length, _ in signatures + plus) - 1
@@ -1924,18 +1986,23 @@ def scan_open(original, path, probe, v, codec):
         return {}
     if code == 0 and not said and seen["sound"] and seen["bytes"] == total and seen["start"] is not None \
             and seen["codec"] == codec and not any(r.is_alive() for r in readers):
+        opened = Opened(path, original, name)
+        first = first_frame(opened, v)
+        if first is None or packets_again(opened, v, first[1], until) != (seen["packets"], total, True):
+            return {v["index"]: scan}
         stream = TransportPackets(probe) if name == "mpegts" else None
         try:
             whole = sha256_of(original, until, stream and stream.take)
+            to_its_end = original.tell() == before[2]
         except TimeoutError:
             raise CaptionsTimeout(f"{path} was not read whole after {bounds['timeoutS']} s") from None
         try:
             more = {"endsAt": stream.end(before[2]) if stream else contents_end(original, name, before[2], probe),
                     "chapters": chapters_in(original, before[2]) if name == CONTAINERS[0] else None,
-                    "firstFrame": first_frame(Opened(path, original, name), v)}
+                    "firstFrame": first[0]}
         except OSError:
             more = {}
-        if whole is not None and file_identity(original) == before:
+        if whole is not None and to_its_end and file_identity(original) == before:
             scan.update(complete=True, packets=seen["packets"],
                         span={"start": round(seen["start"], 3), "end": round(seen["end"], 3)},
                         hdr10plus=light, sizeBytes=before[2], qh1=before[4], sha256=whole,

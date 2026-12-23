@@ -86,8 +86,10 @@ REFUSED_KEPT = 256
 # 5xx, and the whole file is not read again for them.
 KEPT = (401, 403, 408, 429)
 # A scan is started only with this much of its window left: ten minutes, or
-# twice what its size takes at a slow storage's pace, whichever is longer.
+# what its three reads of the file take at a slow storage's pace, whichever is
+# longer.
 SCAN_LEAST_S = 600.0
+SCAN_READS = 3
 SCAN_LEAST_BYTES_S = 50e6
 # Why an original is given back with no result: the worker stops (or can't go
 # on: its tools are no longer the pipeline's), the claim's deadline, its disk.
@@ -474,7 +476,7 @@ def scan_least(path: str) -> float:
         size = os.stat(path).st_size
     except OSError:  # the read says so
         size = 0
-    return max(SCAN_LEAST_S, 2 * size / SCAN_LEAST_BYTES_S)
+    return max(SCAN_LEAST_S, SCAN_READS * size / SCAN_LEAST_BYTES_S)
 
 
 def to_scan(r: captions.CaptionsRead) -> bool:

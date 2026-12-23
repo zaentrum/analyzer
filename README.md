@@ -792,7 +792,7 @@ The windows are samples, and no decoder shows every caption a packet can
 carry. So the library's deletion check takes "none" of an original only where
 its windows show none *and* a scan of every packet of its picture shows none
 too (the caption-window plan's `scan`). `pipelines/scan.py` makes that scan.
-It reads every byte of the original, twice, so it is made only of an original
+It reads every byte of the original three times, so it is made only of an original
 the catalog asks it of, never with an ordinary read or an analysis. It writes
 nothing and changes nothing.
 
@@ -804,10 +804,18 @@ what its path names by then:
    decoded, those before the first keyframe and those an MP4's edit list hides
    among them. Their bytes are searched for the plan's signatures of the codec
    across the packets' borders, and for HDR10+; their listing is held to them;
-3. the sha256 of the whole file; where the film ends in it (`endsAt`); a
-   Matroska file's `chapters`; what its first frame says of its light
-   (`firstFrame`, with ffprobe 7.1);
-4. its size, times (the ctime too, which nothing sets back), inode and qh1
+3. what its first frame says of its light (`firstFrame`, with ffprobe 7.1), of
+   the first 48 packets, or 480 where those give no frame;
+4. ffprobe lists every packet of the picture again, none decoded, in a read of
+   the file of its own. It has to see as many as ffmpeg, of as many bytes; and
+   the read of the first frame has to have got all it asked for, or all there
+   are, each of its size and at its place in this listing. A disk that says a
+   file ends where it doesn't ends a reader without an error, and ffprobe ends
+   so on an error of the disk too. What it says on stderr counts for nothing
+   where all of that is so: it has words for files that are well;
+5. the sha256 of the whole file, read to its size; where the film ends in it
+   (`endsAt`); a Matroska file's `chapters`;
+6. its size, times (the ctime too, which nothing sets back), inode and qh1
    again: the same, or the scan is none. A file renamed, linked or given other
    rights meanwhile counts as changed too, and is scanned again.
 
@@ -817,16 +825,13 @@ byte as `libv2_records.py` and pinned by its sha256, as the plan is. The run,
 the listing and the bounds are the analyzer's. `tests/test_scan_reference.py`
 runs that reference's scan and this one over the same files (`tests/scan_clips.py`:
 every container and codec of the plan, every form of captions, and files that
-are cut, damaged, joined and padded) and wants the same record of each (but
-where this one is stricter, below), and wants the reference's deletion check to
+are cut, damaged, joined and padded, and readers that find the end too early)
+and wants the same record of each, and wants the reference's deletion check to
 take a report of a film without captions.
 
 Beyond the reference, a scan that is not complete says why, and an error of a
-read of the file always ends it. So does an ffprobe that fails on its first
-frame, or says anything there, as in a window: of a packet the disk failed to
-give, it may say "partial file" and show a later frame. The reference leaves
-out what it could not read (`endsAt`, `firstFrame`) and calls the scan
-complete.
+read of the file always ends it: where the reference can't read where the film
+ends or its chapters, it leaves them out and calls the scan complete.
 
 A scan runs in a process of its own at nice 10 (`pipelines/scan_child.py`), so
 the consumer and the health endpoint never wait for it, and one that hangs on
@@ -836,13 +841,8 @@ space and 7,200 s of CPU for each process, ended where nothing gets on for
 within a second. A scan's process that breaks takes its ffmpeg with it, and one
 whose worker is gone ends itself when it next says that it gets on.
 
-Measured on made files of 3 GB (10 min of 1080p H.264 and HEVC at 40 Mbit/s,
-in Matroska, MP4 and a transport stream), on a shared workstation with the
-files in its memory, so the time is the CPU's and not a storage's answer: 3.1
-to 3.6 s and 3.4 to 4.2 s of CPU per GB (the transport streams take the most),
-and 66 MiB at most in the largest of its processes. From a storage the two
-reads of the file are the time: at 10 MB/s an original of 100 GB just stays
-within the 21,600 s.
+The three reads of the file are its time: at 10 MB/s an original of 70 GB just
+stays within the 21,600 s, one of 100 GB needs 14 MB/s.
 
 Scanned are H.264, HEVC, AV1, MPEG-1 and MPEG-2 in the containers of the
 closed lists. Some originals are never "none" by the plan, and are kept: an
@@ -873,7 +873,7 @@ What this worker sends and does:
 |---|---|
 | **claim** `POST /api/captions/claim` | `{"worker", "limit": 1, "scan": true}`: this worker can make a scan. The key is missing where it can't (an older analyzer, no ffmpeg 7.1): never hand such a worker one |
 | **request** (an item of the answer) | the item as ever, and `"scan": true`. Only the JSON value `true` asks. Hand it out only where a deletion of that original is considered |
-| **`deadline`** of the answer | for a claim with a scan the end of the window, or left out: never the lease's end, which moves (below). A running scan is cut there: it protects the storage's busy hours. None is started with less than 10 minutes left, or less than twice the file's size at 50 MB/s where that is longer |
+| **`deadline`** of the answer | for a claim with a scan the end of the window, or left out: never the lease's end, which moves (below). A running scan is cut there: it protects the storage's busy hours. None is started with less than 10 minutes left, or less than three times the file's size at 50 MB/s where that is longer |
 | **going on** | `PUT /api/captions/sources/{sourceId}` `{"token", "scanning": true}`, at once and every 60 s until the report, waited for 10 s. Work that hangs for good says it for 8 h at most, and its lease ends. Answered 404, 409 or 410 it ends the scan at once, and reports nothing. Any other answer, and none, ends nothing |
 | **answer** | the PUT of a read, `{"token", "original": {…}}`, with `qh1` beside `sizeBytes` and the keys below |
 | **given back** | `{"token", "released": true, "reason", "seconds"}`, no failure of the title and no result; `reason` as below |
@@ -905,14 +905,14 @@ What the catalog has to do:
 - **A scan that failed** (`scanError`) is stored as its reason and a count,
   never as a scan record. After three the title is listed, and not handed out
   for a scan again until somebody asks for it or its file changes. Each costs
-  reading the whole file twice.
+  reading the whole file up to three times.
 
 The report of a scan, in `original`:
 
 | key | |
 |---|---|
 | `qh1` | of the file the windows were read of, as `file.fixity.qh1`; every read that didn't fail says it now, scan or not |
-| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions |
+| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions. `complete` is this worker's word, which the catalog can't check: every worker that says `scan` in its claim makes it by the checks above (the reference's record logic 18) |
 | `scanOf` | `{"container", "stream", "streams"}`: what the probe of the file just read says it is, the picture's index and the number of its streams. Hold it to the stored probe before the scan is believed: `endsAt` was told by it |
 | `scanError` | why there is no complete scan. With it `scan` is missing, or its `complete` is false |
 

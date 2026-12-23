@@ -60,9 +60,23 @@ class Tools:
         )
         tool.chmod(0o755)
 
-    def probe(self, of: Any = PROBE, frames: Any = (FRAME,), body: str = "") -> Tools:
-        self._tool("ffprobe", f"{body}\nprint(json.dumps({{'frames': {list(frames)!r}}} "
-                              f"if '-show_frames' in a else {of!r}))")  # fmt: skip
+    def probe(self, of: Any = PROBE, frames: Any = (FRAME,), body: str = "",
+              packets: int = 5000) -> Tools:  # fmt: skip
+        """An ffprobe that answers a probe (of), lists a picture's packets of a
+        byte each (rows, "size,place"), and shows the first of them and frames.
+        body runs before it answers: LOOK says it looks at the first frame,
+        LIST that it lists every packet, asked how many it is asked for."""
+        self._tool(
+            "ffprobe",
+            "LOOK, LIST = '-show_frames' in a, 'packet=size,pos' in a\n"
+            "asked = int(a[a.index('-read_intervals') + 1].split('#')[1]) if LOOK else None\n"
+            f"rows, frames = [f'1,{{n}}' for n in range({packets})], {list(frames)!r}\n{body}\n"
+            "if LOOK:\n"
+            "    got = [dict(zip(('size', 'pos'), x.split(','))) for x in rows[:asked]]\n"
+            "    print(json.dumps({'packets_and_frames': [{'type': 'packet', **x} for x in got]"
+            " + [{'type': 'frame', **x} for x in frames]}))\n"
+            f"else:\n    print('\\n'.join(rows) if LIST else json.dumps({of!r}))",
+        )
         return self
 
     def ffmpeg(self, out: bytes = b"x" * 5000, listing: str | None = None, err: str = "",
@@ -136,8 +150,21 @@ def test_a_whole_scan_says_what_the_plan_asks_of_one(tools) -> None:
     assert args[args.index("-i") - 3 : args.index("-i")] == ["-f", "matroska", "-copyts"]
     assert args.count("-copyinkf") == 2
     assert [args[n + 1] for n, x in enumerate(args) if x == "-copypriorss"] == ["1", "1"]
-    # and its ffprobes by a window's
-    assert {x[2] for x in tools.runs("ffprobe")} == {rec.CAPTION_BOUNDS["cpuS"]}
+    # and its ffprobes by a window's, but the one that lists every packet
+    probed, looked, again = tools.runs("ffprobe")
+    assert probed[2] == looked[2] == rec.CAPTION_BOUNDS["cpuS"] and again[2] == cpu
+    assert again[0][:-1] == ["-v", "error", "-threads", "1", "-f", "matroska", "-select_streams",
+                             "0", "-show_entries", "packet=size,pos", "-of", "csv=p=0"]  # fmt: skip
+    assert again[0][-1].startswith("/dev/fd/") and again[1] >= scan_child.NICE
+
+
+def test_no_reader_leaves_out_what_an_edit_list_hides(tools) -> None:
+    film = {**PROBE, "format": {**PROBE["format"], "format_name": rec.CHAPTER_CONTAINER}}
+    tools.probe(film).scan()
+    again = tools.runs("ffprobe")[-1][0]
+    for args in (tools.runs("ffmpeg")[0][0], again):
+        assert args[args.index("-ignore_editlist") :][:4] == ["-ignore_editlist", "1", "-f", "mov"]
+    assert "packet=size,pos" in again
 
 
 @pytest.mark.parametrize(("how", "why"), [
@@ -226,26 +253,107 @@ def test_hdr10plus_is_said_and_is_no_caption(tools) -> None:
 
 
 def test_the_first_frame_is_looked_for_further_and_may_be_none(tools) -> None:
-    late = "if '-show_frames' in a and '%+#48' in a:\n    print('{}'); sys.exit()"
-    assert tools.probe(body=late).scan().record["firstFrame"]["primaries"] == "bt709"
+    assert tools.probe(body="if asked == 48: frames = []").scan().record["firstFrame"] == {
+        "primaries": "bt709", "transfer": None, "matrix": None, "sideData": ["a"]}  # fmt: skip
     s = tools.probe(frames=()).scan()
     assert s.record["complete"] and "firstFrame" not in s.record
+    looks = [x[0] for x in tools.runs("ffprobe") if "-show_frames" in x[0]]
+    assert [x[x.index("-read_intervals") + 1] for x in looks] == ["%+#48", "%+#480"] * 2
 
 
 @pytest.mark.parametrize(("body", "why", "storage"), [
-    # it says so and answers all the same, of the disk or not; it says
-    # nothing; it is killed
-    ("sys.stderr.write('Input/output error')", "Input/output error", True),
-    ("sys.stderr.write('partial file')", "partial file", False),
-    ("sys.stderr.write('partial file'); print('{}'); sys.exit()", "partial file", False),
+    # it fails, and says why, of the disk or not; it answers, and fails all
+    # the same; it is killed
+    ("sys.stderr.write('Input/output error'); sys.exit(1)", "Input/output error", True),
     ("sys.stderr.write('Invalid data found'); sys.exit(1)", "Invalid data found", False),
-    ("sys.exit(1)", "ffprobe gave no answer", False),
+    ("import atexit; atexit.register(lambda: (sys.stdout.flush(), os._exit(1)))",
+     "ffprobe gave no answer", False),
     ("os.kill(os.getpid(), 9)", "ffprobe gave no answer", False),
-], ids=["disk", "partial", "no frame", "said", "exit", "killed"])  # fmt: skip
+], ids=["disk", "said", "exit", "killed"])  # fmt: skip
 def test_a_first_frame_that_can_t_be_read_is_no_whole_scan(tools, body, why, storage) -> None:
-    s = tools.probe(body=f"if '-show_frames' in a:\n    {body}").scan()
+    s = tools.probe(body=f"if LOOK:\n    {body}").scan()
     assert s.record == CUT and s.storage is storage
     assert s.error == f"its first frame could not be read: {why}"
+
+
+@pytest.mark.parametrize("answer", ["", "[]", "{", '{"packets_and_frames": 1}',
+                                    '{"packets_and_frames": [{"type": "packet"}]}'])  # fmt: skip
+def test_an_answer_of_the_first_frame_that_can_t_be_read_is_no_whole_scan(tools, answer) -> None:
+    s = tools.probe(body=f"if LOOK:\n    print({answer!r}); sys.exit()").scan()
+    assert s.record == CUT and s.error == "ffprobe's answer of its first frame can't be read"
+
+
+ELSE = "the read of its first frame got packets the file does not list"
+COPIED = "ffmpeg read 5000 packets of 5000 bytes, ffprobe"
+
+
+@pytest.mark.parametrize(("body", "why"), [
+    ("rows = rows[:47]", "the read of its first frame got 47 packets, not 48"),
+    ("rows, frames = [], []", "the read of its first frame got 0 packets, not 48"),
+    # the first of two looks, the second whole; the second of them, the first whole
+    ("rows = rows[:47] if asked == 48 else rows; frames = frames if asked == 480 else []",
+     "the read of its first frame got 47 packets, not 48"),
+    ("rows, frames = rows[:479], []", "the read of its first frame got 479 packets, not 480"),
+    ("rows[7] = '2,7'", ELSE),
+    ("rows[7] = '1,9000'", ELSE),
+    ("rows[7] = '1,N/A'", ELSE),
+], ids=["short", "nothing", "first look", "second look", "size", "place", "no place"])  # fmt: skip
+def test_a_look_at_the_first_frame_that_ended_early_is_no_whole_scan(tools, body, why) -> None:
+    """ffprobe exits 0 of it, whatever it says or shows."""
+    s = tools.probe(body=f"if LOOK:\n    {body}").scan()
+    assert s.record == CUT and s.error == why and not s.storage
+    said = f"if LOOK:\n    {body}; sys.stderr.write('x: Input/output error')"
+    s = tools.probe(body=said).scan()
+    assert s.record == CUT and s.error == f"{why}: x: Input/output error" and s.storage
+
+
+def test_a_film_of_fewer_packets_than_are_asked_for_is_whole(tools) -> None:
+    tools.ffmpeg(b"x" * 20, listed(20))
+    for frames in ((FRAME,), ()):
+        s = tools.probe(frames=frames, packets=20).scan()
+        assert s.record["complete"] and s.record["packets"] == 20
+    s = tools.probe(packets=20, body="if LOOK: rows.pop()").scan()
+    assert s.record == CUT and s.error == "the read of its first frame got 19 packets, not 20"
+
+
+@pytest.mark.parametrize(("body", "why", "storage"), [
+    ("rows.pop()", f"{COPIED} 4999 of 4999", False),
+    ("rows.append('1,5000')", f"{COPIED} 5001 of 5001", False),
+    # as many of them; as many bytes
+    ("rows[-1] = '2,4999'", f"{COPIED} 5000 of 5001", False),
+    ("rows[-2:] = ['2,4998']", f"{COPIED} 4999 of 5000", False),
+    ("rows.pop(); sys.stderr.write('x: Input/output error')",
+     f"{COPIED} 4999 of 4999: x: Input/output error", True),
+    ("rows.append('garbage')", "ffprobe can't list its packets: it exited 0", False),
+    ("sys.stderr.write('Input/output error'); sys.exit(1)",
+     "ffprobe can't list its packets: Input/output error", True),
+    ("print('\\n'.join(rows), flush=True); os._exit(3)",
+     "ffprobe can't list its packets: it exited 3", False),
+], ids=["fewer", "more", "bytes", "count", "disk", "garbage", "said", "exit"])  # fmt: skip
+def test_two_readers_have_to_see_the_same_packets(tools, body, why, storage) -> None:
+    s = tools.probe(body=f"if LIST:\n    {body}").scan()
+    assert s.record == CUT and (s.error, s.storage) == (why, storage)
+
+
+def test_what_ffprobe_says_of_a_file_it_read_whole_counts_for_nothing(tools) -> None:
+    """It has words for files that are well: a picture cut in an open group."""
+    said = "if LOOK or LIST: sys.stderr.write('mmco: unref short failure')"
+    s = tools.probe(body=said).scan()
+    assert s.record["complete"] and s.error is None
+    # nor is a place it doesn't know, or an empty line, one that can't be read
+    s = tools.probe(body="rows[3] = '1,N/A'\nif LOOK: rows[3] = '1,None'\nelse: rows.append('')")
+    assert s.scan().record["complete"]
+
+
+def test_the_second_reader_is_bounded_as_the_scan_is(tools, monkeypatch) -> None:
+    """It may take longer than a window's read, and gets on by each line."""
+    monkeypatch.setattr(scan, "STALL_S", 2.0)
+    slow = ("if LIST:\n    for x in rows[:8]: print(x, flush=True); time.sleep(.5)\n"
+            "    rows = rows[8:]")  # fmt: skip
+    assert tools.probe(body=slow).scan().record["complete"]
+    s = tools.probe(body="if LIST: time.sleep(60)").scan()
+    assert (s.record, s.error) == (None, "the scan read nothing for 2 s") and s.storage
+    assert ended(tools.runs("ffprobe")[-1][-1])
 
 
 # ------------------------------------------------- the disk, and the file
@@ -255,7 +363,7 @@ def test_an_error_of_the_disk_is_the_disk_s(tools, tmp_path) -> None:
     said = "[in#0 @ 0x0] Error during demuxing: Input/output error"
     s = tools.ffmpeg(err=said, code=1).scan()
     assert s.record == CUT and s.storage and "Input/output error" in s.error
-    late = "if '-show_frames' in a:\n    sys.stderr.write('Stale file handle'); sys.exit(1)"
+    late = "if LOOK:\n    sys.stderr.write('Stale file handle'); sys.exit(1)"
     s = tools.ffmpeg().probe(body=late).scan()
     assert not s.record["complete"] and s.storage and "Stale file handle" in s.error
     # what it says of the open file is said of the original, whose name is no error
@@ -293,6 +401,37 @@ def test_an_error_of_a_read_of_our_own_is_the_disk_s(tools, monkeypatch, walk) -
     assert e.value.storage and out["scan"] == CUT
 
 
+def test_a_file_that_is_not_hashed_to_its_size_is_no_whole_scan(tools, monkeypatch) -> None:
+    """A disk that says a file ends where it doesn't, without an error."""
+    beat = scan_child.Beat()
+    monkeypatch.setattr(beat, "line", lambda body: None)
+    file = scan_child.File(str(tools.file), beat)
+    short, real = open(tools.file, "rb", buffering=0), rec.sha256_of
+
+    def ends_early(f: Any, *more: Any) -> str | None:
+        whole, file.f = file.f, Ends()
+        try:
+            return real(f, *more)
+        finally:
+            whole.seek(file.f.tell())
+            file.f = whole
+
+    class Ends:
+        def read(self, n: int = -1) -> bytes:
+            return short.read(min(n, len(FILM) - 1 - short.tell()))
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(short, name)
+
+    monkeypatch.setattr(rec, "sha256_of", ends_early)
+    out: dict[str, Any] = {}
+    with short, pytest.raises(scan_child.Cut) as e:
+        scan_child.scan(file, str(tools.dir / "ffprobe"), str(tools.dir / "ffmpeg"), out)
+    size = len(FILM)
+    assert str(e.value) == f"{size - 1} of its {size} bytes could be read"
+    assert e.value.storage and out["scan"] == CUT
+
+
 def failing(walk: Any, broken: list) -> Any:
     def run(*args: Any, **kw: Any) -> Any:
         broken.append(True)
@@ -319,6 +458,43 @@ def test_a_file_that_changes_under_the_scan_gives_no_whole_scan(tools, how) -> N
     tools.file.write_bytes(FILM + bytes(1_000_000))
     s = tools.ffmpeg(body=how.format(str(tools.file))).scan()
     assert s.record == CUT and s.changed and s.error.startswith("the file changed")
+
+
+OVER = ("st = os.stat({0!r}); f = open({0!r}, 'r+b'); f.seek(500_000); f.write(b'M'); f.close(); "
+        "os.utime({0!r}, ns=(st.st_atime_ns, st.st_mtime_ns))")  # fmt: skip
+
+
+@pytest.mark.parametrize("read", ["look", "list", "hash", "walk"])
+def test_a_file_written_over_in_any_read_of_it_gives_no_whole_scan(
+    tools, monkeypatch, read
+) -> None:
+    """Its size, its two ends and its time are as they were: only the time of
+    its last change tells, behind each read of it and not the first alone."""
+    tools.file.write_bytes(FILM + bytes(1_000_000))
+    over = OVER.format(str(tools.file))
+    if read in ("look", "list"):
+        tools.probe(body=f"if {read.upper()}:\n    {over}")
+    else:
+        walk = {"hash": "sha256_of", "walk": "contents_end"}[read]
+        real = getattr(rec, walk)
+
+        def then_over(*args: Any) -> Any:
+            told = real(*args)
+            exec(over, {"os": os})
+            return told
+
+        monkeypatch.setattr(rec, walk, then_over)
+    with pytest.raises(scan_child.Cut, match="the file changed while it was scanned") as e:
+        here(tools, monkeypatch)
+    assert e.value.changed
+
+
+def test_a_file_that_changed_is_told_so_whatever_that_did_to_the_scan(tools) -> None:
+    tools.file.write_bytes(FILM + bytes(1_000_000))
+    for body in ("rows.pop()", "sys.stderr.write('Invalid data found'); sys.exit(1)"):
+        tools.probe(body=f"if LIST:\n    {OVER.format(str(tools.file))}; {body}")
+        s = tools.scan()
+        assert s.record == CUT and s.changed and s.error.startswith("the file changed")
 
 
 def test_a_file_put_at_the_path_meanwhile_is_never_the_one_read(tools) -> None:

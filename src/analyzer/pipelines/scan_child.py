@@ -16,10 +16,10 @@ the library schemas' reference reads it: the signatures, the look for them,
 the walk through a container (contents_end, chapters_in, TransportPackets),
 the qh1 and which stream is the picture are the reference's own code, vendored
 byte for byte (analyzer.libv2_records). The run of ffmpeg, the listing of its
-packets and the bounds are this module's, and tests hold what it records to
-what the reference records of the same files. Beyond the reference it says why
-a scan is not complete, and an error of the disk ends the scan, never leaves
-one that is complete without a part."""
+packets, the second reader they are held to and the bounds are this module's,
+and tests hold what it records to what the reference records of the same files.
+Beyond the reference it says why a scan is not complete, and an error of the
+disk ends the scan, never leaves one that is complete without a part."""
 
 from __future__ import annotations
 
@@ -33,10 +33,9 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from .. import libv2_records as rec
-from .captions import told_of
 from .chapters import STORAGE_ERRORS
 
 PLAN = rec.CAPTION_SCAN
@@ -49,6 +48,7 @@ NO_PTS = -1 << 63  # how a listing writes a packet without a presentation time
 _TIMEBASE = re.compile(rb"#tb 0: ([0-9]+)/([0-9]+)\s*$")
 _CODEC = re.compile(rb"#codec_id 0: (\S+)\s*$")
 _PACKET = re.compile(rb"\s*0,\s*(-?[0-9]+),\s*(-?[0-9]+),\s*([0-9]+),\s*([0-9]+),\s*0x")
+_AGAIN = re.compile(rb"([0-9]+),([0-9]+|N/A)\b")  # a line of the second reader's
 
 
 class Cut(Exception):
@@ -129,9 +129,9 @@ class File:
                       storage=True)  # fmt: skip
 
     def identity(self) -> tuple[int, int, int, int, str, int]:
-        """Its device, inode, size, time and qh1, each of the open file, and
-        the time of its last change of any kind (captions.told_of)."""
-        told = told_of(self)
+        """Its device, inode, size, time and qh1 and the time of its last
+        change of any kind (ctime), each of the open file."""
+        told = rec.file_identity(self)
         self.check()
         if told is None:
             raise Cut("its file could not be read", storage=True)
@@ -212,28 +212,113 @@ def probed(file: File, ffprobe: str) -> dict[str, Any]:
     return probe
 
 
-def first_frame(file: File, name: str, index: int, ffprobe: str) -> dict[str, Any] | None:
+class Look(NamedTuple):
+    """A read of the picture's first packets: how many it asked for, those it
+    got (each its size and its place in the file), and what ffprobe said."""
+
+    asked: int
+    got: list[tuple[int, str]]
+    said: str
+
+
+def first_frame(
+    file: File, name: str, index: int, ffprobe: str
+) -> tuple[dict[str, Any] | None, list[Look]]:
     """What the first decoded frame of the picture says of its light (the
-    plan's firstFrame); None where every look ends well and none is decoded.
-    A look that fails, or says anything, is Cut, as a window's is: of an MP4
-    whose packet the disk failed to give, ffprobe says "partial file", exits 0
-    and shows no frame, or a later one. The reference passes over that."""
-    for packets in PLAN["firstFrame"]:
+    plan's firstFrame; None where no look decodes one), and what was read for
+    it. A look that fails is Cut. One that ended early is not told here:
+    ffprobe may take an error of the disk for the end of the file and exit 0,
+    with no frame or a later one, so its packets are held to the file's
+    (packets_again)."""
+    looks = []
+    for asked in PLAN["firstFrame"]:
         p = run([ffprobe, "-v", "error", "-threads", str(rec.CAPTION_BOUNDS["threads"]),
-                 *form(name), "-select_streams", str(index), "-read_intervals", f"%+#{packets}",
-                 "-show_frames", "-show_entries", rec.LIGHT_ENTRIES, "-of", "json", file.arg],
+                 *form(name), "-select_streams", str(index), "-read_intervals", f"%+#{asked}",
+                 "-show_packets", "-show_frames", "-show_entries",
+                 f"packet=size,pos:{rec.LIGHT_ENTRIES}", "-of", "json", file.arg],
                 file)  # fmt: skip
         said = words(p.stderr)
-        if p.returncode != 0 or said:
+        if p.returncode != 0:
             raise Cut("its first frame could not be read", said or "ffprobe gave no answer")
-        if frames := rec.frames_of(p):
-            f = frames[0]
+        try:
+            seen = [x for x in json.loads(p.stdout).get("packets_and_frames") or []
+                    if isinstance(x, dict)]  # fmt: skip
+            got = [(int(x["size"]), str(x.get("pos"))) for x in seen if x.get("type") == "packet"]
+        except (ValueError, TypeError, KeyError, AttributeError) as e:
+            raise Cut("ffprobe's answer of its first frame can't be read", said) from e
+        looks.append(Look(asked, got, said))
+        if f := next((x for x in seen if x.get("type") == "frame"), None):
             sides = [str(rec.gate_dict(x).get("side_data_type") or "")
                      for x in rec.gate_list(f.get("side_data_list"))]  # fmt: skip
             return {"primaries": f.get("color_primaries"), "transfer": f.get("color_transfer"),
                     "matrix": f.get("color_space"),
-                    "sideData": list(dict.fromkeys(sides))}  # fmt: skip
-    return None
+                    "sideData": list(dict.fromkeys(sides))}, looks  # fmt: skip
+    return None, looks
+
+
+def packets_again(
+    file: File, name: str, index: int, ffprobe: str, listed: Listing, looks: list[Look]
+) -> None:
+    """Hold ffmpeg's packets and those of the looks at the first frame to a
+    second reader's: ffprobe lists every packet of the picture, none decoded,
+    in a read of the file of its own. Cut where it lists another number of
+    them, or of bytes, or where a look got fewer than it asked for and there
+    are, or one that is none of these: a disk that says a file ends where it
+    doesn't ends a reader without an error. It runs under the scan's bounds,
+    as ffmpeg does. What it says is no reason of its own (it has words for
+    files that are well), only told with one."""
+    p = subprocess.Popen(
+        [ffprobe, "-v", "error", "-threads", str(PLAN["bounds"]["threads"]),
+         *every(name), *form(name), "-select_streams", str(index),
+         "-show_entries", "packet=size,pos", "-of", "csv=p=0", file.arg],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **file.handed(),
+    )  # fmt: skip
+    said, hears = heard(p)
+    sound, packets, total = True, 0, 0
+    missing = {x for look in looks for x in look.got}
+    for line in p.stdout:  # type: ignore[union-attr]
+        file.beat()
+        if m := _AGAIN.match(line):
+            packets, total = packets + 1, total + int(m[1])
+            missing.discard((int(m[1]), "None" if m[2] == b"N/A" else m[2].decode("ascii")))
+        elif line.strip():
+            sound = False
+    p.stdout.close()  # type: ignore[union-attr]
+    code = p.wait()
+    hears.join(timeout=LISTED_S)
+    why = words(b" ".join(said))
+    if code != 0 or not sound:
+        raise Cut("ffprobe can't list its packets", why or f"it exited {code}")
+    if (packets, total) != (listed.packets, listed.bytes):
+        raise Cut(f"ffmpeg read {listed.packets} packets of {listed.bytes} bytes, ffprobe "
+                  f"{packets} of {total}", why)  # fmt: skip
+    for look in looks:
+        if len(look.got) != min(look.asked, packets):
+            raise Cut(f"the read of its first frame got {len(look.got)} packets, not "
+                      f"{min(look.asked, packets)}", look.said)  # fmt: skip
+    if missing:
+        raise Cut("the read of its first frame got packets the file does not list",
+                  looks[-1].said)  # fmt: skip
+
+
+def every(name: str) -> list[str]:
+    """What makes a reader hand on the packets an MP4's edit list hides too."""
+    return ["-ignore_editlist", "1"] if name == rec.CHAPTER_CONTAINER else []
+
+
+def heard(p: subprocess.Popen) -> tuple[list[bytes], threading.Thread]:
+    """The first lines a process says on stderr, and the thread that reads
+    them as they come."""
+    said: list[bytes] = []
+
+    def read() -> None:
+        for line in p.stderr:  # type: ignore[union-attr]
+            if len(said) < SAID_LINES:
+                said.append(line)
+
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    return said, t
 
 
 def form(name: str) -> list[str]:
@@ -251,9 +336,7 @@ def copy(file: File, name: str, index: int, codec: str,
     each = ["-map", f"0:{index}", "-c", "copy", "-copyinkf", "-copypriorss", "1", "-f"]
     cmd = [
         ffmpeg, "-nostdin", "-v", "error", "-xerror", "-threads", str(PLAN["bounds"]["threads"]),
-        # the packets an MP4's edit list hides are packets too
-        *(["-ignore_editlist", "1"] if name == rec.CHAPTER_CONTAINER else []),
-        *form(name), "-copyts", "-i", file.arg,
+        *every(name), *form(name), "-copyts", "-i", file.arg,
         *each, "data", "pipe:1", *each, "framecrc", f"pipe:{handed}",
     ]  # fmt: skip
     how = file.handed()
@@ -264,12 +347,7 @@ def copy(file: File, name: str, index: int, codec: str,
         )  # fmt: skip
     finally:
         os.close(handed)
-    listed, said = Listing(), []
-
-    def errors() -> None:
-        for line in p.stderr:  # type: ignore[union-attr]
-            if len(said) < SAID_LINES:
-                said.append(line)
+    listed, (said, hears) = Listing(), heard(p)
 
     def packets() -> None:
         with os.fdopen(listing, "rb") as lines:
@@ -277,9 +355,8 @@ def copy(file: File, name: str, index: int, codec: str,
                 file.beat()
                 listed.line(line)
 
-    readers = [threading.Thread(target=f, daemon=True) for f in (errors, packets)]
-    for r in readers:
-        r.start()
+    readers = [hears, threading.Thread(target=packets, daemon=True)]
+    readers[1].start()
     signatures = [rec.signature_of(x) for x in PLAN["signatures"][PLAN["codecs"][codec]]]
     plus = [rec.signature_of(x) for x in PLAN["hdr10plus"]]
     keep = max(length for length, _ in signatures + plus) - 1
@@ -321,9 +398,27 @@ def copy(file: File, name: str, index: int, codec: str,
 def scan(file: File, ffprobe: str, ffmpeg: str, out: dict[str, Any]) -> None:
     """The scan of the open file into out: its record as the plan's scan has
     it (scan), what it was made of (of), the file's identity. Cut where it is
-    not complete: out has what is told so far."""
+    not complete: out has what is told so far. A file that changed under it is
+    told so, whatever else that did to the scan."""
     before = file.identity()
     out["identity"] = list(before)
+    try:
+        whole = every_read(file, before, ffprobe, ffmpeg, out)
+    except Cut as e:
+        if file.identity() != before:
+            raise Cut("the file changed while it was scanned", changed=True) from e
+        raise
+    if whole is None:
+        return
+    if file.identity() != before:
+        raise Cut("the file changed while it was scanned", changed=True)
+    out["scan"] |= {"complete": True, **whole}
+
+
+def every_read(file: File, before: tuple, ffprobe: str, ffmpeg: str,
+               out: dict[str, Any]) -> dict[str, Any] | None:  # fmt: skip
+    """What a complete scan says beside what out has by then; None where it
+    found captions and ended there."""
     probe = probed(file, ffprobe)
     name = str((probe.get("format") or {}).get("format_name") or "")
     picture = rec.picture_stream(probe)
@@ -337,28 +432,29 @@ def scan(file: File, ffprobe: str, ffmpeg: str, out: dict[str, Any]) -> None:
     if total:
         out["scan"] = {"form": PLAN["form"], "codec": codec, "complete": False, "captions": found}
     if found:
-        return
+        return None
     if why:
         raise why
+    frame, looks = first_frame(file, name, index, ffprobe)
+    packets_again(file, name, index, ffprobe, listed, looks)
     size = before[2]
     stream = rec.TransportPackets(probe) if name == "mpegts" else None
     whole = rec.sha256_of(file, None, stream and stream.take)
+    read = file.tell()
     file.check()
+    if whole is None or read != size:
+        raise Cut(f"{read} of its {size} bytes could be read", storage=True)
     try:
         more = {
             "endsAt": stream.end(size) if stream else rec.contents_end(file, name, size, probe),
             "chapters": rec.chapters_in(file, size) if name == rec.CONTAINERS[0] else None,
-            "firstFrame": first_frame(file, name, index, ffprobe),
+            "firstFrame": frame,
         }
     except OSError as e:
         raise Cut(f"its file could not be read: {e.strerror or e}", storage=True) from e
     file.check()
-    if whole is None:
-        raise Cut("its file could not be read", storage=True)
-    if file.identity() != before:
-        raise Cut("the file changed while it was scanned", changed=True)
-    out["scan"] |= {
-        "complete": True, "packets": listed.packets,
+    return {
+        "packets": listed.packets,
         "span": {"start": round(listed.start, 3), "end": round(listed.end, 3)},
         "hdr10plus": light, "sizeBytes": size, "qh1": before[4], "sha256": whole,
         **{k: v for k, v in more.items() if v is not None},

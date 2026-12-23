@@ -323,12 +323,13 @@ def test_a_deadline_cuts_the_scan_and_gives_the_original_back(
 def test_no_scan_is_started_that_its_window_is_too_short_for(
     fake_ffprobe, original, scanner, ffmpeg
 ) -> None:
-    """Ten minutes, or twice what its size takes at 50 MB/s: at once, and
+    """Ten minutes, or what three reads of it take at 50 MB/s: at once, and
     not a run of anything."""
     big = original.with_name("big.mkv")
     with big.open("wb") as f:
-        f.truncate(60_000_000_000)  # 2,400 s; it holds nothing
-    for path, left in ((original, 590), (big, 2_390)):
+        f.truncate(60_000_000_000)  # 3,600 s; it holds nothing
+    assert captions_backfill.scan_least(str(big)) == 3_600
+    for path, left in ((original, 590), (big, 3_590)):
         ff, catalog = fake_ffprobe(), Catalog(item(path, **SCAN), deadline=at(left))
         worker(catalog, ff, ffmpeg).claim_once()
         assert catalog.given_back == [("deadline", 0)] and catalog.kinds()[-1] == "released"

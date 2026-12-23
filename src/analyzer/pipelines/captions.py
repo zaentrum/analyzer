@@ -701,7 +701,7 @@ class CaptionsRead:
     # the qh1 of the file read (the hash of its two ends and its size, as a
     # source record's fixity has it), taken with its size of the open file
     # before the first window and again after the last, the same both times;
-    # and that file's identity (told_of: device, inode, size, time, qh1, ctime)
+    # and that file's identity (_identity: device, inode, size, time, qh1, ctime)
     qh1: str | None = None
     identity: tuple | None = None
     # the scan of every packet of that file (pipelines.scan.PacketScan), where
@@ -1040,24 +1040,13 @@ def _open(path: str) -> BinaryIO:
     return os.fdopen(fd, "rb", buffering=0)
 
 
-def told_of(file: Any) -> tuple | None:
-    """What says the open file is the one it was: its device, inode, size,
-    time and qh1 (the reference's file_identity), and the time of its last
-    change of any kind (ctime), which nothing sets back: a file written over
-    in place, its size, its ends and its time as they were, is another. None
-    where it can't be read. The ctime is taken first: what changes the file
-    from there on shows in the next look."""
-    try:
-        changed = os.fstat(file.fileno()).st_ctime_ns
-    except (OSError, ValueError):
-        return None
-    told = libv2_records.file_identity(file)
-    return None if told is None else (*told, changed)
-
-
 def _identity(file: BinaryIO) -> tuple:
-    """told_of the open file; a read that failed where it can't be told."""
-    told = told_of(file)
+    """What says the open file is the one it was (the reference's
+    file_identity): its device, inode, size, time and qh1, and the time of its
+    last change of any kind (ctime), which nothing sets back: a file written
+    over in place, its size, its ends and its time as they were, is another. A
+    read that failed where it can't be told."""
+    told = libv2_records.file_identity(file)
     if told is None:
         raise _Failed("its file could not be read: Input/output error", True)
     return told

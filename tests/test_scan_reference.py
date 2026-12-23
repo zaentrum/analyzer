@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -26,7 +27,7 @@ from analyzer.pipelines import captions, scan
 FFPROBE = os.environ.get("CAPTIONS_FFPROBE") or ""
 FFMPEG = os.environ.get("CAPTIONS_FFMPEG") or ""
 MAKER = os.environ.get("CAPTIONS_TEST_FFMPEG") or FFMPEG
-REFERENCE_SHA256 = "cf08215a3813a8a7dbd4522d94aaf1d43295ecd1aa048c39f1472700752e306f"
+REFERENCE_SHA256 = "71254e16976de8070a361fe4f1af79e7318f765d1438b32e84f818a8a0ae363f"
 HERE = Path(__file__).parent
 
 
@@ -64,32 +65,27 @@ def on_path(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
 
 
-def ours(path: Path) -> scan.PacketScan:
-    return scan.scan(str(path), ffprobe=FFPROBE, ffmpeg=FFMPEG)
+def ours(path: Path, ffprobe: str = FFPROBE, ffmpeg: str = FFMPEG) -> scan.PacketScan:
+    return scan.scan(str(path), ffprobe=ffprobe, ffmpeg=ffmpeg)
+
+
+def theirs(path: Path) -> dict | None:
+    return next(iter(rec.caption_scan(str(path), rec.ffprobe(str(path))).values()), None)
 
 
 @real
 def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> None:
-    differ, said, frame = {}, {}, set()
+    differ, said = {}, {}
     for name, path in clips.items():
-        want = next(iter(rec.caption_scan(str(path), rec.ffprobe(str(path))).values()), None)
+        want = theirs(path)
         got = ours(path)
-        if (got.error or "").startswith("its first frame could not be read: "):
-            # stricter than the reference: it takes what a look at the first
-            # frame shows, or shows not, whatever ffprobe says of it
-            cut = {**{k: want[k] for k in ("form", "codec", "captions")}, "complete": False}
-            assert want["complete"] and got.record == cut
-            frame.add(name)
-        elif got.record != want:
+        if got.record != want:
             differ[name] = (got.record, want, got.error)
         # and it says why wherever it is no whole scan
         whole = got.record is not None and (got.record["complete"] or got.record["captions"])
         assert (got.error is None) == whole, (name, got)
         said[name] = "none" if whole and not got.record["captions"] else "captions" if whole else ""
     assert differ == {}
-    # and where it is stricter no "none" is lost: the windows of such a file,
-    # which read the same packets, tell none neither
-    assert frame and not any(captions.read(str(clips[x]), ffprobe=FFPROBE).ok for x in frame)
     # the files are what their names say: nothing above holds if all of them failed
     shown = {n for n, x in said.items() if x == "captions"}
     assert shown == {
@@ -99,7 +95,7 @@ def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> N
         "h264-before-a-key.mkv", "h264-last.ts",
     }  # fmt: skip
     whole = {n for n, x in said.items() if x == "none"}
-    assert whole | frame >= {
+    assert whole >= {
         "h264.mkv", "h264.mp4", "h264.mov", "h264.ts", "h264.avi", "hevc.mkv", "hevc.mp4",
         "hevc.ts", "mpeg2.mkv", "mpeg2.ts", "mpeg2.mpg", "mpeg1.mpg", "mpeg1.mkv",
         "av1.mkv", "av1.mp4", "film.mkv", "film.mp4", "font.mkv", "edited.mp4", "pq.mkv",
@@ -117,6 +113,48 @@ def test_what_is_no_file_is_recorded_as_nothing(tmp_path, on_path) -> None:
         assert rec.caption_scan(str(path), None) == {}
         got = ours(path)
         assert got.record is None and got.error.startswith("no file to read")
+
+
+def ends_early(tmp_path: Path, monkeypatch, tool: str, where: str, short: Path) -> dict[str, str]:
+    """The tools, for the reference by the PATH too, of which one (tool) finds
+    the end of the file at that of short, in the runs its arguments have where
+    of: a disk that says so too early, and no error."""
+    folder, real = tmp_path / "early", {"ffprobe": FFPROBE, "ffmpeg": FFMPEG}
+    folder.mkdir()
+    for name, path in real.items():
+        run = folder / name
+        run.write_text(
+            f"#!{sys.executable}\nimport os, sys\na = sys.argv[1:]\n"
+            f"if {name == tool} and {where!r} in a:\n"
+            f"    a = [{str(short)!r} if x.startswith('/dev/fd/') else x for x in a]\n"
+            f"os.execv({path!r}, [{path!r}, *a])\n"
+        )
+        run.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+    return {name: str(folder / name) for name in real}
+
+
+@real
+@pytest.mark.parametrize(("clip", "tool", "where", "pictures", "why"), [
+    # captions in its last picture alone, which ffmpeg never sees
+    ("h264-last.ts", "ffmpeg", "framecrc", -1, "ffmpeg read 49 packets of "),
+    ("h264.ts", "ffprobe", "packet=size,pos", -1, "ffmpeg read 50 packets of "),
+    ("h264.ts", "ffprobe", "-show_frames", 3, "the read of its first frame got 3 packets, not 48"),
+], ids=["ffmpeg", "second reader", "first frame"])  # fmt: skip
+def test_a_reader_that_finds_the_end_too_early_leaves_no_whole_scan(
+    clips, tmp_path, monkeypatch, clip, tool, where, pictures, why
+) -> None:
+    data = clips[clip].read_bytes()
+    # where each picture starts: the transport packets of its stream that start a unit
+    starts = [n for n in range(0, len(data), 188) if data[n + 1 : n + 3] == b"\x41\x00"]
+    assert len(starts) == 50
+    short = tmp_path / "short.ts"
+    short.write_bytes(data[: starts[pictures]])
+    tools = ends_early(tmp_path, monkeypatch, tool, where, short)
+    got = ours(clips[clip], **tools)
+    assert got.record == theirs(clips[clip])
+    assert got.record == {"form": 4, "codec": "h264", "complete": False, "captions": False}
+    assert got.error.startswith(why)
 
 
 @pytest.fixture(scope="module")

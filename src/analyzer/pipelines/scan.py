@@ -3,11 +3,12 @@
 The windows of a captions read are samples, and HEVC's decoder doesn't export
 every caption a packet may carry: "none" is told only where the windows show
 none and a scan of every packet shows none too (the caption-window plan's
-rule). The scan reads every byte of the original, twice: its packets, copied
-by the pipeline's ffmpeg 7.1 and none decoded, searched for the signatures of
-its codec; then the whole file's sha256, where the film ends in it, its
-chapters and what its first frame says of its light. So it is made only for an
-original the catalog asks it of, never with an ordinary read.
+rule). The scan reads every byte of the original, three times: its packets,
+copied by the pipeline's ffmpeg 7.1 and none decoded, searched for the
+signatures of its codec; the same packets as its ffprobe lists them, which has
+to see as many, of as many bytes; then the whole file's sha256, where the film
+ends in it, its chapters and what its first frame says of its light. So it is
+made only for an original the catalog asks it of, never with an ordinary read.
 
 `scan` runs it in a process of its own (scan_child), so the worker's threads
 do no work for it, and one that hangs on a disk hangs there alone. It is
