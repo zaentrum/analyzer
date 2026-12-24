@@ -66,7 +66,9 @@ pytest -q
   files it makes (`tests/scan_clips.py`) and wants the same records: skipped without
   `CAPTIONS_FFPROBE` and `CAPTIONS_FFMPEG`, both 7.1. Its reference is
   `src/analyzer/libv2_records.py`, the schemas' `tools/libv2_records.py` byte for byte: never
-  edit it, take the schemas' newer one with the plan and move both pins. `tests/test_scan.py`
+  edit it, take the schemas' newer one with the plan and move both pins. The scan's second
+  listing is the reference's own (`packets_again`, run by `scan_child.Reading` with the
+  pipeline's ffprobe for the `ffprobe` it names). `tests/test_scan.py`
   and `tests/test_captions_scan_backfill.py` hold the scan's bounds and its contract with the
   catalog, with made-up tools.
 - The rest needs nothing installed. The catalog is a fake behind an httpx mock transport and

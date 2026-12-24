@@ -814,7 +814,12 @@ what its path names by then:
    are, each of its size and at its place in this listing. A disk that says a
    file ends where it doesn't ends a reader without an error, and ffprobe ends
    so on an error of the disk too. What it says on stderr counts for nothing
-   where all of that is so: it has words for files that are well;
+   where all of that is so: it has words for files that are well. The same
+   listing has every stream in it where the file has subtitles, or sounds in a
+   container other than MP4, and tells
+   [what the scan says of the streams](#what-a-scan-says-of-the-streams).
+   This read is the reference's own (`packets_again`), made with the
+   pipeline's ffprobe;
 5. the sha256 of the whole file, read to its size. One bad place of a disk ends
    both readers at the same byte, and they agree; so of a transport stream the
    bytes read for the hash say too whether the picture goes on behind the last
@@ -828,10 +833,11 @@ what its path names by then:
    again: the same, or the scan is none. A file renamed, linked or given other
    rights meanwhile counts as changed too, and is scanned again.
 
-The signatures, the look for them, the walk through a container, the qh1 and
-the choice of the picture are the library schemas' own code, vendored byte for
-byte as `libv2_records.py` and pinned by its sha256, as the plan is. The run,
-the listing and the bounds are the analyzer's. `tests/test_scan_reference.py`
+The signatures, the look for them, the walk through a container, the qh1, the
+choice of the picture and the second listing of the packets with what it says
+of the streams are the library schemas' own code, vendored byte for byte as
+`libv2_records.py` and pinned by its sha256, as the plan is. The run of ffmpeg,
+its listing and the bounds are the analyzer's. `tests/test_scan_reference.py`
 runs that reference's scan and this one over the same files (`tests/scan_clips.py`:
 every container and codec of the plan, every form of captions, and files that
 are cut, damaged, joined and padded, and readers that find the end too early)
@@ -855,6 +861,27 @@ whose worker is gone ends itself when it next says that it gets on.
 
 The three reads of the file are its time: at 10 MB/s an original of 70 GB just
 stays within the 21,600 s, one of 100 GB needs 14 MB/s.
+
+#### What a scan says of the streams
+
+A complete scan has two lists, `[]` where the file has no such stream:
+
+| key | |
+|---|---|
+| `subtitles` | `[{index, events}]`, each subtitle stream: how many of its packets hold a line or a picture. `null` of a container other than Matroska and MP4, and of teletext: their packets don't tell it |
+| `starts` | `[{index, at, priming}]`, the picture and each sound, in seconds to a thousandth. `at`: the time of the stream's first packet on the file's own timeline, the picture's its first keyframe's; the decoding time where there is no presentation time; `null` without either. `priming`: the samples the sound's codec put in front of it, not counted in `at`: a Matroska file's `initial_padding` / `sample_rate`; an MP4's first packet's `skip_samples` × the stream's `time_base` (0 where it has none); 0 of any other container and of the picture; `null` where the value or its unit is missing |
+
+An MP4's edit lists hide samples, which the listing reads all the same, so its
+starts are read apart (the reference's `first_shown`): one packet of each
+sound, and 48, then 480 packets of the picture. A first keyframe that is shown
+is enough by itself; behind hidden pictures 16 more have to follow the first
+one shown, or the file end, and where 480 packets don't tell it `at` is
+`null`. A read of these that fails leaves the scan not complete.
+
+What the lists cost: the listing was read anyway, and reads the same bytes.
+Where it has every stream it has a line a packet of each, some 110,000 an hour
+of AC-3 and millions of TrueHD's, read one at a time. An MP4 has the few reads
+above more, and its listing is the picture's alone unless it has subtitles.
 
 Scanned are H.264, HEVC, AV1, MPEG-1 and MPEG-2 in the containers of the
 closed lists. Some originals are never "none" by the plan, and are kept: an
@@ -924,10 +951,10 @@ The report of a scan, in `original`:
 | key | |
 |---|---|
 | `qh1` | of the file the windows were read of, as `file.fixity.qh1`; every read that didn't fail says it now, scan or not |
-| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions. `complete` is this worker's word, which the catalog can't check: every worker that says `scan` in its claim makes it by the checks above (the reference's record logic 19) |
+| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions. `complete` is this worker's word, which the catalog can't check: every worker that says `scan` in its claim makes it by the checks above (the reference's record logic 20). The plan's form is 5: a complete one has `subtitles` and `starts` |
 | `scanOf` | `{"container", "stream", "streams"}`: what the probe of the file just read says it is, the picture's index and the number of its streams. Hold it to the stored probe before the scan is believed: `endsAt` was told by it |
 | `scanError` | why there is no complete scan. With it `scan` is missing, or its `complete` is false |
-| `scanLogic` | the record logic the scan was made by (19): a whole number, in every report of a scan, a failed one too. It stands beside `scan`, never in it: the record logic reads no `captionScan` with a key the plan's record doesn't have. A catalog that doesn't know the key passes it over; a report without it says nothing of its logic |
+| `scanLogic` | the record logic the scan was made by (20): a whole number, in every report of a scan, a failed one too. It stands beside `scan`, never in it: the record logic reads no `captionScan` with a key the plan's record doesn't have. A catalog that doesn't know the key passes it over; a report without it says nothing of its logic |
 
 - **No `scan` and no `scanError`** where one was asked for: the windows tell
   enough already. They show captions, one failed, or the read failed or found
@@ -944,7 +971,13 @@ The report of a scan, in `original`:
   the same file (its qh1 and its ctime too). Nothing is read again for it. A
   400 is reported as a failed read, as ever; that, 404, 409, 410 and 413 lose
   the scan.
-- **The body** of a report with a scan is some 3 KiB.
+- **The body** of a report with a scan is some 3 KiB, and some 40 bytes more
+  for each sound and 25 for each subtitle stream.
+- **A catalog whose check reads form 4** takes a scan of form 5 for one of
+  another form: nothing fails and the original is kept, captions a scan found
+  still count, and it hands out no further scan for a day. It needs the form
+  and the two lists in one change. A scan is made only where the catalog asks,
+  so one of an older form is made again only if it asks.
 - **To test with**: `tests/captions-reports.json` has the bodies as they are
   sent: a scan that tells none (H.264, and HEVC), one with captions, two with
   `scanError`, the two named above, and an original given back with each
