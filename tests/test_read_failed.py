@@ -322,6 +322,19 @@ def test_too_few_episodes_because_a_read_failed_is_not_nothing_to_compare_with(
         compared(p, "bad", "one")
 
 
+@pytest.mark.parametrize("start", ["0.00", "300.00"], ids=["the intro", "the credits"])
+def test_either_window_that_lacks_an_episode_for_a_failed_read_is_not_nothing(
+    season: Callable[..., dict[str, str]], tmp_path: Path, start: str
+) -> None:
+    p = season()
+    stand_in(tmp_path / "bin", "ffmpeg", (
+        f"if a[a.index('-i') + 1].endswith('bad.mkv') and a[a.index('-ss') + 1] == {start!r}:\n"
+        f"    sys.stderr.write({READ_ERROR!r})"
+    ))
+    with pytest.raises(media.ReadFailed):
+        compared(p, "bad", "one")
+
+
 def test_too_few_episodes_from_the_start_is_nothing_to_compare_with(
     season: Callable[..., dict[str, str]]
 ) -> None:
