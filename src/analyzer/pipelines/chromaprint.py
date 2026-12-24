@@ -256,7 +256,7 @@ def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
                 log.warning("chromaprint.fpcalc_timeout", path=path)
             ff.wait(timeout=30)
             said.seek(0)
-            media.heard(path, said.read().decode("utf-8", "replace"))
+            media.heard(path, said.read().decode("utf-8", "replace"), code=ff.returncode)
             if timed_out:
                 raise ToolDied(f"ffmpeg and fpcalc did not end in {FPCALC_TIMEOUT_S} s")
             # SIGPIPE: fpcalc had enough and closed the pipe

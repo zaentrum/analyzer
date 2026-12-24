@@ -155,7 +155,7 @@ def _extract_cues(path: str) -> list[Cue]:
     except subprocess.TimeoutExpired:
         log.warning("subtitles.extract_timeout", path=path)
         return []
-    media.heard(path, result.stderr)
+    media.heard(path, result.stderr, code=result.returncode)
     if result.returncode != 0:
         log.warning(
             "subtitles.extract_failed",
@@ -177,7 +177,7 @@ def _first_text_subtitle_stream(path: str) -> int | None:
             check=True,
         )
     except subprocess.CalledProcessError as e:
-        media.heard(path, e.stderr)
+        media.heard(path, e.stderr, code=e.returncode)
         return None
     except subprocess.TimeoutExpired:
         return None

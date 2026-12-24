@@ -133,7 +133,7 @@ def _run_reading(
     storage failed, whatever its exit code: what it wrote then is not all of
     the source."""
     result = subprocess.run(args, capture_output=True, text=True, errors="replace")
-    media.heard(str(src), result.stderr, tuple(str(w) for w in writes))
+    media.heard(str(src), result.stderr, tuple(str(w) for w in writes), result.returncode)
     return result
 
 

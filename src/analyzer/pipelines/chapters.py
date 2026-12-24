@@ -227,6 +227,12 @@ def read(
                 return failed("the read was stopped", True)
             return failed(f"ffprobe did not answer within {limit:g} s", True)
     why = " ".join((err or "").split())[-300:]
+    if media.cut_in_header(path, err or "", proc.returncode):
+        # the storage's words, and the file's doing: said without them
+        return failed(
+            f"ffprobe exited {proc.returncode}: the file is cut short in its header "
+            "(it reads here)", False,
+        )
     if proc.returncode != 0 and STORAGE_ERRORS.search(why):
         return failed(f"ffprobe exited {proc.returncode}: {why}", True)
     # a read the storage failed, whether ffprobe says so in those words or

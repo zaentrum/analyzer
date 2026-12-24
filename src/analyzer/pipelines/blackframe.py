@@ -55,7 +55,8 @@ def detect(path: str, duration_ms: int | None) -> list[dict]:
     except subprocess.TimeoutExpired as e:
         media.heard(path, (e.stderr or b"").decode("utf-8", "replace"))
         raise ToolDied("ffmpeg did not end the black-frame scan in 600 s") from None
-    media.heard(path, result.stderr)  # half a scan is not "no black"
+    # half a scan is not "no black"
+    media.heard(path, result.stderr, code=result.returncode)
     if result.returncode < 0:
         raise ToolDied(f"the black-frame scan's ffmpeg died of signal {-result.returncode}")
 

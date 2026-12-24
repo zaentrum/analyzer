@@ -15,8 +15,9 @@ A tool may say that a read of the storage failed it, and end well all the same,
 with the part it had read; the disk may be back before anybody looks. What it
 read is then no result (ReadFailed), under a root or not; under a root it is
 read again (Interrupted), and so under none where no answer came at all. What
-it says of a file it writes is not of this disk. Not every failed read is said in the storage's words, so a look at the
-file itself follows each tool's run (failed_read).
+it says of a file it writes is not of this disk. Not every failed read is said
+in the storage's words, so a look at the file itself follows each tool's run
+(failed_read).
 
 A root is looked at only when a title under it asks: by its first entry, on a
 thread of its own, which is given up after LOOK_TIMEOUT_S. A wait for a root is
@@ -33,7 +34,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import partial
 from typing import Any
 
@@ -110,6 +111,11 @@ _HUNG_MAX = 4
 _ABOUT = (" ", "\t", "Input #", "Output #")
 # What stands for the path in a line that is looked at (failed_line).
 _PATH = "\0"
+# The lines by which ffmpeg 4.4 and later, and ffprobe, say that they could not
+# open the input, in EIO's words (cut_in_header).
+_NOT_OPENED = re.compile(
+    rf"(?:{_PATH}|(?:\[[^\]]*\] )?Error opening input(?: files)?): Input/output error"
+)
 # Lines that are not of the file read: of ffmpeg's writer, encoders and muxers
 # (what they could not do is of an output), and of a hardware device.
 _ELSEWHERE = re.compile(
@@ -276,6 +282,13 @@ def failed_line(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | No
     tool writes: what it says of them, and of its writing at all, is no word
     about path. A line need not name path: a read that fails often does
     not."""
+    line = next(_failed_lines(path, said, outputs), None)
+    return None if line is None else line.replace(_PATH, path).strip()[-300:]
+
+
+def _failed_lines(path: str, said: str, outputs: tuple[str, ...]) -> Iterator[str]:
+    """The lines of said that are words of a failed read of path (failed_line),
+    _PATH standing for it."""
     # the file's own name may say anything, on a line of its own too: it is
     # taken out before the lines are told apart, which end as a text's do (a
     # U+2028 in a name or a title ends none)
@@ -286,8 +299,23 @@ def failed_line(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | No
         if _ELSEWHERE.search(rest) or any(o in rest for o in outputs if o not in ("", "-")):
             continue
         if _FAILED.search(rest) or (_GONE in line and _PATH in line):
-            return line.replace(_PATH, path).strip()[-300:]
-    return None
+            yield line
+
+
+def cut_in_header(path: str, said: str, code: int, outputs: tuple[str, ...] = ()) -> bool:
+    """Whether what a tool that ended with code said of path is of a Matroska
+    file cut inside its header, and of no failed read though it has the words
+    of one: ffmpeg says that the file ended early and then, as it can't open
+    it, that its input failed. Only where the tool failed, no other line of it
+    says a read failed (a storage that fails in a header says Read error too),
+    and the file reads here."""
+    if not code or "File ended prematurely" not in said.replace(path, ""):
+        return False
+    lines = [x.strip() for x in _failed_lines(path, said, outputs)]
+    cut = bool(lines) and all(map(_NOT_OPENED.fullmatch, lines)) and reads(path, said)
+    if cut:
+        log.warning("media.cut_in_header", path=path, said=lines[0].replace(_PATH, path))
+    return cut
 
 
 def _read_at(path: str, places: list[int]) -> None:
@@ -326,11 +354,17 @@ def _unread(path: str, said: str) -> str | None:
     return f"{os.strerror(call.error.errno)}: {path}"
 
 
-def failed_read(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
+def failed_read(
+    path: str, said: str, outputs: tuple[str, ...] = (), code: int = 0
+) -> str | None:
     """What says that a tool's read of path was failed by the storage: the line
     by which it says so (failed_line), else what a look of this process's own
     finds. Not every failed read is said in words of the storage: ffmpeg may
-    call one a partial file, as it calls a file cut short, or say nothing."""
+    call one a partial file, as it calls a file cut short, or say nothing. And
+    not every word of the storage is one of its failures: code is the tool's
+    exit code (cut_in_header)."""
+    if cut_in_header(path, said, code, outputs):
+        return None
     return failed_line(path, said, outputs) or _unread(path, said)
 
 
@@ -353,12 +387,14 @@ def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None
     return line if line is not None and _read_again(path, line) else None
 
 
-def heard(path: str, said: str | None, outputs: tuple[str, ...] = ()) -> None:
+def heard(
+    path: str, said: str | None, outputs: tuple[str, ...] = (), code: int = 0
+) -> None:
     """Raises where a tool's read of path was failed by the storage
     (failed_read): Interrupted where the read is made again (_read_again),
     else ReadFailed. To be asked of every run of a tool that reads a source,
-    whatever its exit code."""
-    line = failed_read(path, said or "", outputs)
+    whatever its exit code, which is code."""
+    line = failed_read(path, said or "", outputs, code)
     if line is not None:
         raise (Interrupted if _read_again(path, line) else ReadFailed)(path, line)
 

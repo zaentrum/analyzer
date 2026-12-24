@@ -82,7 +82,8 @@ def _scan_window(path: str, start_s: float, end_s: float) -> list[tuple[float, f
     except subprocess.TimeoutExpired as e:
         media.heard(path, (e.stderr or b"").decode("utf-8", "replace"))
         raise ToolDied("ffmpeg did not end the silence scan in 300 s") from None
-    media.heard(path, result.stderr)  # half a scan is not "no silence"
+    # half a scan is not "no silence"
+    media.heard(path, result.stderr, code=result.returncode)
     if result.returncode < 0:
         raise ToolDied(f"the silence scan's ffmpeg died of signal {-result.returncode}")
 

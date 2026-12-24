@@ -71,7 +71,7 @@ def probe(path: str) -> int | None:
     cmd = ["ffprobe", "-v", "error", "-show_entries", ENTRIES, "-of", "json", path]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
-        media.heard(path, r.stderr)
+        media.heard(path, r.stderr, code=r.returncode)
         probed = json.loads(r.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError):
         return None

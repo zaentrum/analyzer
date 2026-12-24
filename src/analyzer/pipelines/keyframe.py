@@ -103,7 +103,7 @@ def _frame_stats(path: str, ts: float) -> tuple[float, float] | None:
         r = subprocess.run(cmd, capture_output=True, timeout=60)
     except (subprocess.TimeoutExpired, OSError):
         return None
-    media.heard(path, r.stderr.decode("utf-8", "replace"))
+    media.heard(path, r.stderr.decode("utf-8", "replace"), code=r.returncode)
     px = r.stdout
     n = _SAMPLE * _SAMPLE
     if len(px) < n:
@@ -126,5 +126,5 @@ def _extract_jpeg(path: str, ts: float) -> bytes | None:
         r = subprocess.run(cmd, capture_output=True, timeout=120)
     except (subprocess.TimeoutExpired, OSError):
         return None
-    media.heard(path, r.stderr.decode("utf-8", "replace"))
+    media.heard(path, r.stderr.decode("utf-8", "replace"), code=r.returncode)
     return r.stdout or None
