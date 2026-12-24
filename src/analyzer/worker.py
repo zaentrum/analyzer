@@ -244,6 +244,7 @@ def analyze_one(
 
     # The file's length, measured once: every rule about the title's end goes
     # by it, the catalog's runtime only where it can't be measured.
+    unmeasured: media.ReadFailed | None = None
     try:
         duration_ms = length.of(
             item.path, chapter_result.read.length_ms if chapter_result.read else None,
@@ -252,8 +253,18 @@ def analyze_one(
     except media.ReadFailed as e:  # no length of a read that was cut short
         if _of_the_disk(e, patient):
             raise
-        duration_ms = item.duration_ms
+        # nor is the catalog's runtime one to mark a file by that was not
+        # measured for a failed read: what goes by the length fails with it
+        unmeasured, duration_ms = e, None
     media.require(item.path)
+
+    def measured(run: Callable[[], list[dict]]) -> Callable[[], list[dict]]:
+        def by_length() -> list[dict]:
+            if unmeasured is not None:
+                raise unmeasured
+            return run()
+
+        return by_length
 
     # A file of several episodes is as long as all of them, but the community's
     # times (tidb) are one episode's: for them the catalog's runtime stays the
@@ -292,13 +303,13 @@ def analyze_one(
     pipelines: list[tuple[str, Any]] = [
         (
             "tidb",
-            lambda: tidb.detect(
+            measured(lambda: tidb.detect(
                 tmdb_id=item.tmdb_id,
                 season=item.season_number,
                 episode=item.episode_number,
                 duration_ms=episode_ms,
                 media_type="movie" if item.type == "movie" else "tv",
-            ),
+            )),
         ),
         # NOTE: pipeline names here are singular to match the
         # ItemProcessingSteps `step` column whitelist on the katalog
@@ -308,9 +319,9 @@ def analyze_one(
         # detector above: the step writes the chapters, and says the
         # catalog holds what the header holds.
         ("chapter",    chapter_signal),
-        ("subtitle",   lambda: subtitles.detect(item.path, duration_ms)),
-        ("blackframe", lambda: blackframe.detect(item.path, duration_ms)),
-        ("silence",    lambda: silence.detect(item.path, duration_ms)),
+        ("subtitle",   measured(lambda: subtitles.detect(item.path, duration_ms))),
+        ("blackframe", measured(lambda: blackframe.detect(item.path, duration_ms))),
+        ("silence",    measured(lambda: silence.detect(item.path, duration_ms))),
     ]
     # Skip pipelines whose step has already been answered by a previous
     # pass — `done` (someone wrote the result) or `not_applicable` (the
@@ -344,7 +355,7 @@ def analyze_one(
             sibling_paths = [s.path for s in siblings if os.path.exists(s.path)]
             pipelines.append((
                 "chromaprint",
-                lambda: chromaprint.detect(item.path, duration_ms, sibling_paths),
+                measured(lambda: chromaprint.detect(item.path, duration_ms, sibling_paths)),
             ))
 
     # A chromaprint step that waits for a run (a retry claimed it, a run
@@ -459,7 +470,10 @@ def analyze_one(
     # segments just fused) and submit it as artwork. Best-effort — never fails the
     # analyze pass.
     if client is not None:
-        _maybe_extract_keyframe(item, fused or [], client, duration_ms, patient=patient)
+        # a picture is no mark: without a measured length it goes by the
+        # catalog's runtime
+        _maybe_extract_keyframe(item, fused or [], client,
+                                item.duration_ms if unmeasured else duration_ms, patient=patient)
 
     return AnalyzeResult(segments=fused, chapters=chapters_read, steps=steps)
 
