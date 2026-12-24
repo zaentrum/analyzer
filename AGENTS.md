@@ -115,9 +115,10 @@ fake catalog and broker stand in for them.
   which otherwise holds how ffmpeg's messages are read; `tests/test_subtitles.py` and
   `tests/test_keyframe.py` hold only the parsing and the pure logic, not the ffmpeg runs.
 - `tidb` calls an external API; its tests answer through a mock transport, never the network.
-- The per-item CMAF packager (`packager.py`, shaka-packager) has no test, and of the HTTP
-  server in `main.py` only the wait for a disk is held (health, metrics, a packaging that
-  waits).
+- Of the per-item CMAF packager (`packager.py`, shaka-packager) only what a failed read does
+  is held (`tests/test_read_failed.py`, with stand-ins for every tool), and of the HTTP
+  server in `main.py` only the disk's part (health, metrics, a packaging that waits or is made
+  again).
 - No test talks to a real broker or catalog, or fetches an OIDC token.
 - No test runs on a GPU or in the image, which only `image.yml` builds, on `main`, on tags
   and when started by hand.

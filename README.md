@@ -271,7 +271,9 @@ error, prints no JSON or does not answer within 2 minutes
 (`CHAPTERS_READ_TIMEOUT_S`, `120`), a file that is not there, and ffprobe
 that says an error and finds no chapter (ffprobe 4.4 exits 0 with `Read
 error at pos. …` and no chapter when the storage fails it on the chapters'
-element) fail the read: the `chapter` step fails (the catalog retries it),
+element), and ffprobe that says a read failed ([the originals'
+disk](#the-originals-disk)) whatever chapters it did find, fail the read: the
+`chapter` step fails (the catalog retries it),
 the catalog is told (`PUT /api/chapters/items/{id}` with `"read": {"error",
 "transient"}`) and the title's chapters stay as they are. A failure of the
 storage or of the worker (no file, no answer in time, a read stopped, an
@@ -1277,7 +1279,30 @@ missing for it is made when the disk is back (not after a restart in between,
 where all the title's steps have their answer). A read the disk failed although
 the root is ready (ffmpeg or ffprobe report one of the errors above, not of
 something they write) is made again, three times in a row at most; then it
-counts as any failed read.
+counts as any failed read. So is a packaging (`/api/package/{item_id}`).
+
+A tool may say a read failed and still exit 0, having read the file as far as
+it got: half a scan, half a fingerprint, some of the chapters, a package of half
+a film. Every run that reads an original is asked for the words of a failed
+read, whatever its exit code, and what such a run made is no result, under a
+root or not: no segment, no chapter list, no "none", no package. The words are
+one list (`media.FAILED_WORDS`): the errors above and those of a storage over
+the network (`Connection reset by peer`, `Network is unreachable`, `Remote I/O
+error` and the like) as the system words them, and ffmpeg's own `Read error` and
+`I/O error`. A line that repeats what the file says of itself (its title, its
+chapters) or that is of a file the tool writes is not looked at. `File ended
+prematurely`, `partial file` and their like are not words of a failed read:
+ffmpeg says them of a file that is simply cut short, which is read for what it
+holds, as before, and is not tried again for ever.
+
+Words do not say every failed read: the image's ffmpeg calls one of an MP4 a
+`partial file`, as it calls a cut one, and a transport stream's length may come
+out short with nothing said. So after each such run the analyzer reads the file
+itself: 64 KiB at its start and at its end, and 1 MiB at each of the first four
+places the tool named (`offset …`, `at pos. …`). A storage's error there, or no
+answer in 10 s, is a failed read; a file that is cut short reads. What this does
+not see is a read that failed for a moment, or in a place nothing names, and was
+said in no word of the storage.
 
 ## Layout
 
