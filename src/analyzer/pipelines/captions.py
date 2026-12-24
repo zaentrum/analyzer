@@ -1422,11 +1422,16 @@ def _window(
     shown = look.scanned or _shows(look)
     w.interlaced = _count(look.frames, "interlaced_frame")
     w.repeats = _count(look.frames, "repeat_pict")
-    storage = bool(STORAGE_ERRORS.search(look.why))
     w.captions = shown
     w.keyframe_before, unkeyed = keyed
+    storage = bool(STORAGE_ERRORS.search(f"{look.why} {unkeyed}"))
     back = None if w.start is None else aim - w.start
-    if look.error:
+    if storage and not shown:
+        # the disk failed a read of it: whatever else it came short by is no
+        # fact of the file
+        told = look.why if STORAGE_ERRORS.search(look.why) else unkeyed
+        w.fail(f"ffprobe found no captions and said: {told}", True)
+    elif look.error:
         w.fail(look.error, look.transient)
     elif not look.streams:
         w.fail(f"no video stream to read{said}", storage)
@@ -1515,7 +1520,9 @@ def _whole(
     w.repeats = _count(look.frames, "repeat_pict")
     w.captions = shown
     storage = bool(STORAGE_ERRORS.search(look.why))
-    if look.error:
+    if storage and not shown:
+        w.fail(f"ffprobe found no captions and said{said}", True)
+    elif look.error:
         w.fail(look.error, look.transient)
     elif not look.frames or w.start is None or w.end is None:
         w.fail(f"its whole read decoded no frame it can place{said}", storage)

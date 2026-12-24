@@ -51,6 +51,7 @@ from typing import Any
 
 import structlog
 
+from .. import media
 from .length import ENTRIES, stated
 
 log = structlog.get_logger(__name__)
@@ -165,10 +166,9 @@ class ChapterResult:
 # What ffprobe says when the storage, not the file, failed it: the read says
 # nothing of the file's chapters then, and counts as no failure of it.
 STORAGE_ERRORS = re.compile(
-    r"input/output error|i/o error|read error|stale (?:nfs )?file handle"
-    r"|resource temporarily unavailable|connection timed out|operation timed out"
-    r"|transport endpoint is not connected|no such device|no such file or directory"
-    r"|permission denied|device or resource busy",
+    media.FAILED_WORDS
+    + r"|resource temporarily unavailable|permission denied|device or resource busy"
+    r"|no such file or directory",
     re.IGNORECASE,
 )
 
@@ -227,14 +227,21 @@ def read(
                 return failed("the read was stopped", True)
             return failed(f"ffprobe did not answer within {limit:g} s", True)
     why = " ".join((err or "").split())[-300:]
+    if proc.returncode != 0 and STORAGE_ERRORS.search(why):
+        return failed(f"ffprobe exited {proc.returncode}: {why}", True)
+    # a read the storage failed, whether ffprobe says so in those words or
+    # not, and whether it exits 0 or not
+    lost = media.failed_read(path, err or "")
+    disk = f"the disk failed the read: {lost}"
     if proc.returncode != 0:
-        return failed(
-            f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""),
-            bool(STORAGE_ERRORS.search(why)),
-        )
+        if lost is not None:
+            return failed(disk, True)
+        return failed(f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""), False)
     try:
         probed = json.loads(out or "{}")
     except json.JSONDecodeError as e:
+        if lost is not None:  # an answer cut short, as the read of the file was
+            return failed(disk, True)
         return failed(f"ffprobe's output is no JSON: {e}", False)
     if not isinstance(probed, dict):
         return failed("ffprobe's output is no JSON object", False)
@@ -242,11 +249,14 @@ def read(
     raw = probed.get("chapters") or []
     if not isinstance(raw, list):
         raw = []
-    if not raw and why:
+    storage = bool(STORAGE_ERRORS.search(why))
+    if not raw and why and (storage or lost is None):
         # ffprobe said an error and found no chapter: an error that hit the
         # chapters' element (a read error of the storage, a file cut short)
         # leaves none and exits 0 all the same
-        return failed(f"ffprobe found no chapter and said: {why}", bool(STORAGE_ERRORS.search(why)))
+        return failed(f"ffprobe found no chapter and said: {why}", storage)
+    if lost is not None:  # what it found is not all there is
+        return failed(disk, True)
     done.ok, done.found = True, len(raw)
     done.length_ms = stated(probed)
     done.chapters = marks(raw, _end_of(probed, duration_ms))

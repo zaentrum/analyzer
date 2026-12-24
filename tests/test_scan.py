@@ -368,11 +368,20 @@ def test_an_error_of_the_disk_is_the_disk_s(tools, tmp_path) -> None:
     assert not s.record["complete"] and s.storage and "Stale file handle" in s.error
     # what it says of the open file is said of the original, whose name is no error
     named = tools.file.rename(tmp_path / "Read error.mkv")
-    wrong = "sys.stderr.write(a[a.index('-i') + 1] + ': Host is down'); sys.exit(1)"
+    wrong = "sys.stderr.write(a[a.index('-i') + 1] + ': something odd'); sys.exit(1)"
     s = tools.probe().ffmpeg(body=wrong).scan(named)
-    assert s.error == f"ffmpeg said: {named}: Host is down" and not s.storage
+    assert s.error == f"ffmpeg said: {named}: something odd" and not s.storage
     s = tools.scan(tmp_path / "none.mkv")
     assert s.record is None and s.storage and s.error.startswith("no file to read: No such file")
+
+
+@pytest.mark.parametrize("when", [
+    "not LOOK and not LIST", "LOOK", "LIST",
+], ids=["its probe", "its first frame", "its listing"])
+def test_a_probe_that_ends_well_and_says_a_read_failed_is_the_disk_s(tools, when) -> None:
+    said = "sys.stderr.write('[matroska,webm @ 0x1] Read error at pos. 9 (0x9)')"
+    s = tools.probe(body=f"if {when}:\n    {said}").scan()
+    assert not (s.record or {}).get("complete") and s.storage and "Read error" in s.error
 
 
 @pytest.mark.parametrize("walk", ["sha256_of", "contents_end", "chapters_in"])

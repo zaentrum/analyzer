@@ -352,16 +352,29 @@ def _max_gap(times: list[float], duration_s: float) -> float:
 
 
 class _Counting(io.RawIOBase):
-    """A file that counts the bytes read from it."""
+    """A file that counts the bytes read from it, and keeps the first error of
+    a read (lost): libavformat may pass over it, or take it for the end of
+    the file."""
 
     def __init__(self, path: str) -> None:
         self._f = open(path, "rb", buffering=0)
         self.bytes = 0
+        self.lost: OSError | None = None
 
     def readinto(self, b: Any) -> int:
-        n = self._f.readinto(b) or 0
+        try:
+            n = self._f.readinto(b) or 0
+        except OSError as e:
+            self.lost = self.lost or e
+            raise
         self.bytes += n
         return n
+
+    def heard(self) -> None:
+        """Unreadable where a read of the file failed: what was read of it is
+        no whole, and says nothing of what was not."""
+        if self.lost is not None:
+            raise Unreadable(f"a read of the file failed: {self.lost.strerror or self.lost}")
 
     def seek(self, offset: int, whence: int = 0) -> int:
         return self._f.seek(offset, whence)
@@ -680,7 +693,14 @@ class Original(_Source):
 
     def run(self, sink: Sink) -> Sampling:
         """Decode the samples, handing each to sink(time, segs, counted)
-        until it says the area is decided."""
+        until it says the area is decided. Unreadable where a read of the
+        file failed: samples of a part of it decide no area."""
+        try:
+            return self._run(sink)
+        finally:
+            self._io.heard()
+
+    def _run(self, sink: Sink) -> Sampling:
         sm = self.sampling
         dur = max(sm.duration_s, self._catalog_s)
         size = self._io.size()

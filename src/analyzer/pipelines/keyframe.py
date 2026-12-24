@@ -12,6 +12,8 @@ from the video itself and use it as poster/backdrop. Selection:
 
 No numpy/PIL: the stats are computed in pure Python over the 256 sampled pixels.
 All ffmpeg calls are best-effort and time-bounded; any failure yields None.
+A read the disk failed is no such failure (media.heard raises): the pick among
+the frames it did give is no pick.
 """
 
 from __future__ import annotations
@@ -20,6 +22,8 @@ import math
 import subprocess
 
 import structlog
+
+from .. import media
 
 log = structlog.get_logger(__name__)
 
@@ -99,6 +103,7 @@ def _frame_stats(path: str, ts: float) -> tuple[float, float] | None:
         r = subprocess.run(cmd, capture_output=True, timeout=60)
     except (subprocess.TimeoutExpired, OSError):
         return None
+    media.heard(path, r.stderr.decode("utf-8", "replace"))
     px = r.stdout
     n = _SAMPLE * _SAMPLE
     if len(px) < n:
@@ -121,4 +126,5 @@ def _extract_jpeg(path: str, ts: float) -> bytes | None:
         r = subprocess.run(cmd, capture_output=True, timeout=120)
     except (subprocess.TimeoutExpired, OSError):
         return None
+    media.heard(path, r.stderr.decode("utf-8", "replace"))
     return r.stdout or None

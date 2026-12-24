@@ -36,6 +36,7 @@ import time
 from typing import Any, NamedTuple
 
 from .. import libv2_records as rec
+from .. import media
 from .chapters import STORAGE_ERRORS
 
 PLAN = rec.CAPTION_SCAN
@@ -197,12 +198,21 @@ def words(said: bytes) -> str:
     return " ".join(said.decode("utf-8", "replace").split())
 
 
+def lost(file: File, said: bytes) -> None:
+    """Cut where a tool that read the file says a read of the storage failed:
+    one that ends well may."""
+    line = media.failed_line(file.arg, said.decode("utf-8", "replace"))
+    if line is not None:
+        raise Cut("the disk failed the read", line, storage=True)
+
+
 def probed(file: File, ffprobe: str) -> dict[str, Any]:
     """The probe of the open file, as a source keeps one."""
     p = run([ffprobe, *rec.FFPROBE_ARGS, "-v", "error", "-threads", "1", file.arg], file)
     said = words(p.stderr)
     if p.returncode != 0:
         raise Cut("ffprobe can't read its file", said or "it gave no answer")
+    lost(file, p.stderr)
     try:
         probe = json.loads(p.stdout)
     except ValueError:
@@ -305,6 +315,10 @@ def packets_again(
     if missing:
         raise Cut("the read of its first frame got packets the file does not list",
                   looks[-1].said)  # fmt: skip
+    # every packet got, and a read said to have failed all the same
+    lost(file, b"".join(said))
+    for look in looks:
+        lost(file, look.said.encode())
     return place, since
 
 
