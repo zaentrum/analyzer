@@ -1313,7 +1313,8 @@ nothing in it, and its chapter read fails as a damaged file's, which the catalog
 counts. A storage that fails while a header is read makes ffmpeg say `Read error`
 as well. A read that fails at the file's very first bytes, and reads again by
 the time of the look, is not taken for one of these: nothing says the file ended
-early then.
+early then. So a file cut within its first few hundred bytes, of which nothing
+says so either, is still taken for a failed read.
 
 A look that gets no answer is the storage's wherever the file lies: with or
 without `MEDIA_ROOTS` the read is made again as above, the analyze pass's three
