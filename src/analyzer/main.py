@@ -191,19 +191,28 @@ def main() -> int:
 
     def _packaging_consumer() -> None:
         plog = structlog.get_logger("analyzer.packager.consumer")
+        failed_reads = media.Moments()
         while not stop.is_set():
             try:
                 item_id, src, item_type = pkg_queue.get(timeout=1.0)
             except queue.Empty:
                 continue
             try:
-                if not media.wait_for(src, stop):
-                    continue  # stopping: nothing written of it
-                plog.info("packager.dequeue", item_id=item_id, source=src, type=item_type)
-                package_item(item_id, src, item_type=item_type)
-            except Exception as e:
-                # package_item already wrote .failed; just log.
-                plog.exception("packager.run.failed", item_id=item_id, error=str(e))
+                # stopping ends the wait: nothing is written of it then
+                while media.wait_for(src, stop):
+                    plog.info("packager.dequeue", item_id=item_id, source=src, type=item_type)
+                    try:
+                        package_item(item_id, src, item_type=item_type)
+                    except Exception as e:
+                        # package_item already wrote .failed. A disk that went,
+                        # or failed a read and is there, is packaged again
+                        lost = str(e) if isinstance(e, media.Interrupted) else None
+                        if failed_reads.lost(item_id, src, lost):
+                            plog.warning("packager.run.again", item_id=item_id, error=str(e))
+                            continue
+                        plog.exception("packager.run.failed", item_id=item_id, error=str(e))
+                    failed_reads.over(item_id)
+                    break
             finally:
                 with pkg_lock:
                     pkg_enqueued.discard(item_id)

@@ -36,6 +36,8 @@ from typing import Any
 
 import structlog
 
+from . import media
+
 log = structlog.get_logger("analyzer.packager")
 
 # Where katalog-stream looks for packaged items. Must match the
@@ -110,7 +112,19 @@ class PackageError(RuntimeError):
     .failed so operators can see what went wrong."""
 
 
-def _run_ffmpeg_capturing(label: str, args: list[str]) -> None:
+def _run_reading(
+    args: list[str], src: Path, *writes: Path
+) -> subprocess.CompletedProcess[str]:
+    """Run a tool that reads the source (writes: the folders it writes into),
+    capturing what it says. media.ReadFailed where it says a read of the
+    storage failed, whatever its exit code: what it wrote then is not all of
+    the source."""
+    result = subprocess.run(args, capture_output=True, text=True, errors="replace")
+    media.heard(str(src), result.stderr, tuple(str(w) for w in writes))
+    return result
+
+
+def _run_ffmpeg_capturing(label: str, args: list[str], src: Path, *writes: Path) -> None:
     """Run an ffmpeg invocation capturing stderr so failures surface
     the actual diagnostic instead of the bare exit code.
 
@@ -120,7 +134,7 @@ def _run_ffmpeg_capturing(label: str, args: list[str]) -> None:
     bulk-packaging queue. Capturing stderr + raising PackageError
     with a 1500-char snippet keeps the .failed sentinel actionable.
     """
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = _run_reading(args, src, *writes)
     if result.returncode != 0:
         stderr = (result.stderr or "").strip()
         raise PackageError(
@@ -237,7 +251,7 @@ def _reset_output_dir(out_root: Path) -> None:
 
 
 def _ffprobe(path: Path) -> _Probe:
-    out = subprocess.run(
+    out = _run_reading(
         [
             "ffprobe",
             "-v", "error",
@@ -246,10 +260,9 @@ def _ffprobe(path: Path) -> _Probe:
             "-show_streams",
             str(path),
         ],
-        capture_output=True,
-        check=True,
-        text=True,
+        path,
     )
+    out.check_returncode()
     raw = json.loads(out.stdout)
     fmt = raw.get("format", {})
     duration_ms = int(float(fmt.get("duration", "0")) * 1000)
@@ -337,7 +350,7 @@ def _prepare_source(
     # No subtitle streams in the intermediate — they're extracted
     # separately to WebVTT.
     args += ["-sn", "-movflags", "+faststart", str(transmuxed)]
-    _run_ffmpeg_capturing("transmux", args)
+    _run_ffmpeg_capturing("transmux", args, src, tmpdir)
     # Audio is always re-encoded → transcoded=True for every track.
     meta = [_audio_meta_from_stream(i, s, transcoded=True) for i, s in enumerate(probe.audio)]
     return transmuxed, meta
@@ -425,19 +438,19 @@ def _extract_subtitles(
             log.info("packager.subs.skip_image", idx=i, codec=codec)
             continue
         target = subs_dir / f"{i}.vtt"
-        try:
-            subprocess.run(
-                [
-                    "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
-                    "-i", str(src),
-                    "-map", f"0:s:{i}",
-                    "-c:s", "webvtt",
-                    str(target),
-                ],
-                check=True,
-            )
-        except subprocess.CalledProcessError as e:
-            log.warning("packager.subs.failed", idx=i, codec=codec, error=str(e))
+        result = _run_reading(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "warning",
+                "-i", str(src),
+                "-map", f"0:s:{i}",
+                "-c:s", "webvtt",
+                str(target),
+            ],
+            src, subs_dir,
+        )
+        if result.returncode != 0:
+            log.warning("packager.subs.failed", idx=i, codec=codec,
+                        exit=result.returncode, error=result.stderr.strip()[-500:])
             continue
         tags = s.get("tags") or {}
         disp = s.get("disposition") or {}
@@ -506,10 +519,10 @@ def _generate_trickplay(src: Path, probe: _Probe, out_dir: Path) -> dict[str, An
         str(sprite_template),
     ]
     t0 = time.monotonic()
-    try:
-        subprocess.run(args, check=True)
-    except subprocess.CalledProcessError as e:
-        log.warning("packager.trickplay.failed", error=str(e))
+    result = _run_reading(args, src, out_dir)
+    if result.returncode != 0:
+        log.warning("packager.trickplay.failed", exit=result.returncode,
+                    error=result.stderr.strip()[-500:])
         # Trickplay is a nice-to-have, not a blocker. Drop the section
         # and continue rather than failing the whole package.
         return None
