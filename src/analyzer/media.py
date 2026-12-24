@@ -341,6 +341,12 @@ def _read_again(path: str, line: str) -> bool:
     return root_of(path) is not None or NO_ANSWER in line.replace(path, "")
 
 
+def reads(path: str, said: str) -> bool:
+    """Whether a look of this process's own reads the file, at the places said
+    names and at its ends: what a tool says against it then is of the file."""
+    return _unread(path, said) is None
+
+
 def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
     """failed_line of a read that is made again (_read_again); else None."""
     line = failed_line(path, said, outputs)

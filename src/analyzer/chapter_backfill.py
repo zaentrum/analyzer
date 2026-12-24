@@ -63,6 +63,7 @@ class ChapterBackfill:
         self.client, self.stop, self.worker = client, stop, worker
         self._blocked: str | None = None  # the root a title was given back for
         self._failed_reads = media.Moments()
+        self._refused = media.Moments()  # the reports of a refused read (_bound)
 
     def run(self) -> None:
         """Ask, read and report until stop is set."""
@@ -148,6 +149,7 @@ class ChapterBackfill:
         if self._failed_reads.lost(item_id, path, None if r.ok else r.error):
             self._give_back(item_id, token, path)
             return
+        self._bound(item_id, path, r)
         source = str(job.get("sourceId") or "") or None
         try:
             if r.ok:
@@ -165,6 +167,19 @@ class ChapterBackfill:
             chapters=len(r.chapters),
             seconds=round(r.seconds, 2),
         )
+
+    def _bound(self, item_id: str, path: str, r: chapters.ChapterRead) -> None:
+        """A read refused because the storage was said to have failed it is
+        reported as transient, which the catalog tries again without end. From
+        the third such report of a title on, and only where the file reads
+        here, it is the file's failure, which the catalog counts."""
+        if r.ok or media.failed_line(path, r.error or "") is None:
+            self._refused.over(item_id)
+            return
+        self._refused.add(item_id)
+        if self._refused.spent(item_id) and media.reads(path, r.error or ""):
+            r.transient = False
+            r.error = f"refused again and again though the file reads here: {r.error}"[:500]
 
     def _give_back(self, item_id: str, token: str, path: str) -> None:
         """Give back a title whose disk is in the way, and claim no more while
