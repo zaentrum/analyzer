@@ -924,10 +924,10 @@ The report of a scan, in `original`:
 | key | |
 |---|---|
 | `qh1` | of the file the windows were read of, as `file.fixity.qh1`; every read that didn't fail says it now, scan or not |
-| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions. `complete` is this worker's word, which the catalog can't check: every worker that says `scan` in its claim makes it by the checks above (the reference's record logic 18) |
+| `scan` | the record the plan's `scan.words.record` describes, key for key: keep it as it is as the picture's `captionScan` where `scanError` is missing. It is complete then, or found captions. `complete` is this worker's word, which the catalog can't check: every worker that says `scan` in its claim makes it by the checks above (the reference's record logic 19) |
 | `scanOf` | `{"container", "stream", "streams"}`: what the probe of the file just read says it is, the picture's index and the number of its streams. Hold it to the stored probe before the scan is believed: `endsAt` was told by it |
 | `scanError` | why there is no complete scan. With it `scan` is missing, or its `complete` is false |
-| `scanLogic` | the record logic the scan was made by (18): a whole number, in every report of a scan, a failed one too. It stands beside `scan`, never in it: the record logic reads no `captionScan` with a key the plan's record doesn't have. A catalog that doesn't know the key passes it over; a report without it says nothing of its logic |
+| `scanLogic` | the record logic the scan was made by (19): a whole number, in every report of a scan, a failed one too. It stands beside `scan`, never in it: the record logic reads no `captionScan` with a key the plan's record doesn't have. A catalog that doesn't know the key passes it over; a report without it says nothing of its logic |
 
 - **No `scan` and no `scanError`** where one was asked for: the windows tell
   enough already. They show captions, one failed, or the read failed or found

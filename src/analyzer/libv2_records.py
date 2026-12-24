@@ -147,8 +147,11 @@ import array, collections, copy, datetime, hashlib, itertools, json, os, re, shu
 # says of its light (form 4 of the plan's scan). 18: a scan of a picture's packets is complete only where two readers saw as many of them, of
 # as many bytes, and a transport stream has none behind the last, where the read of its first frame and each of the walk through the file got all it asked for, and where the file's bytes were hashed to its size; and a file whose
 # change time is another after a read than before it is another file, for a scan and for windows (caption_scan, file_identity). The shape of
-# a scan, its form and the plan are those of 17.
-LIBV2_RECORDS = 18
+# a scan, its form and the plan are those of 17. 19: the deletion gate names two losses it did not: a lost frame rate of
+# an original whose rate varies (frameRate, held to its r_frame_rate and its average) and lost colour detail (chroma: 4:4:4
+# or 4:2:2 gone to 4:2:0, or a pix_fmt not known). A reader that keeps a verdict under this number asks it again. What
+# the module writes, the plan and the shape of a scan are those of 18.
+LIBV2_RECORDS = 19
 
 NS = uuid.uuid5(uuid.NAMESPACE_URL, "https://zaentrum.github.io/schemas/library")
 PACKAGE_DIRS = ("hls", "subs", "trickplay", "trailers")
