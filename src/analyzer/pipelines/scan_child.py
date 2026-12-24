@@ -14,15 +14,18 @@ taken of it before the first packet and again after the last look at it.
 What a scan is, and what it says, is the caption-window plan's (its scan) as
 the library schemas' reference reads it: the signatures, the look for them,
 the walk through a container (contents_end, chapters_in, TransportPackets),
-the qh1 and which stream is the picture are the reference's own code, vendored
-byte for byte (analyzer.libv2_records). The run of ffmpeg, the listing of its
-packets, the second reader they are held to and the bounds are this module's,
-and tests hold what it records to what the reference records of the same files.
-Beyond the reference it says why a scan is not complete, and an error of the
-disk ends the scan, never leaves one that is complete without a part."""
+the qh1, which stream is the picture, and the second reader's listing of the
+packets with what it says of the subtitle streams and of where the picture and
+the sounds start (packets_again) are the reference's own code, vendored byte
+for byte (analyzer.libv2_records). The run of ffmpeg, the listing of its
+packets and the bounds are this module's, and tests hold what it records to
+what the reference records of the same files. Beyond the reference it says why
+a scan is not complete, and an error of the disk ends the scan, never leaves
+one that is complete without a part."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -33,6 +36,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
 from .. import libv2_records as rec
@@ -49,7 +53,6 @@ NO_PTS = -1 << 63  # how a listing writes a packet without a presentation time
 _TIMEBASE = re.compile(rb"#tb 0: ([0-9]+)/([0-9]+)\s*$")
 _CODEC = re.compile(rb"#codec_id 0: (\S+)\s*$")
 _PACKET = re.compile(rb"\s*0,\s*(-?[0-9]+),\s*(-?[0-9]+),\s*([0-9]+),\s*([0-9]+),\s*0x")
-_AGAIN = re.compile(rb"([0-9]+),([0-9]+|N/A)\b")  # a line of the second reader's
 
 
 class Cut(Exception):
@@ -266,60 +269,128 @@ def first_frame(
     return None, looks
 
 
+class Lines:
+    """The lines of a listing, each one saying the scan gets on."""
+
+    def __init__(self, out: Any, beat: Beat) -> None:
+        self.out, self.beat = out, beat
+
+    def __enter__(self) -> Lines:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.out.close()
+
+    def __iter__(self) -> Iterator[bytes]:
+        for line in self.out:
+            self.beat()
+            yield line
+
+
+class Reading:
+    """What stands for the reference's subprocess module while it makes the
+    second read of the packets (rec.packets_again, and in it the reads of an
+    MP4's first packets, rec.first_shown). The reference runs the PATH's
+    "ffprobe" and drops what it says; a scan runs the pipeline's, by its path,
+    keeps how each run ended and what it said, and says it gets on by each
+    line. What is run and what is read from it is the reference's."""
+
+    PIPE, DEVNULL = subprocess.PIPE, subprocess.DEVNULL
+    SubprocessError, TimeoutExpired = subprocess.SubprocessError, subprocess.TimeoutExpired
+
+    def __init__(self, ffprobe: str, beat: Beat) -> None:
+        self.ffprobe, self.beat = ffprobe, beat
+        self.firsts: list[bytes] = []  # what each read of first packets said
+        self.listing: subprocess.Popen | None = None
+        self.said: list[bytes] = []  # and what the listing did
+        self.hears: threading.Thread | None = None
+
+    def named(self, cmd: list[str]) -> list[str]:
+        if cmd[0] != "ffprobe":
+            raise RuntimeError(f"the reference runs {cmd[0]}, which the scan does not name")
+        return [self.ffprobe, *cmd[1:]]
+
+    def run(self, cmd: list[str], **how: Any) -> subprocess.CompletedProcess:
+        try:
+            p = subprocess.run(self.named(cmd), **how)
+        except subprocess.TimeoutExpired as e:
+            self.firsts.append(e.stderr or b"")
+            raise
+        self.beat()
+        self.firsts.append(p.stderr)
+        return p
+
+    def Popen(self, cmd: list[str], **how: Any) -> subprocess.Popen:
+        p = subprocess.Popen(self.named(cmd), **{**how, "stderr": subprocess.PIPE})
+        self.listing = p
+        self.said, self.hears = heard(p)
+        p.stdout = Lines(p.stdout, self.beat)  # type: ignore[assignment]
+        return p
+
+
+@contextlib.contextmanager
+def reading(by: Reading) -> Iterator[None]:
+    """Have the reference run its tools by `by` for as long as this lasts."""
+    theirs, rec.subprocess = rec.subprocess, by  # type: ignore[attr-defined]
+    try:
+        yield
+    finally:
+        rec.subprocess = theirs  # type: ignore[attr-defined]
+
+
 def packets_again(
-    file: File, name: str, index: int, ffprobe: str, listed: Listing, looks: list[Look]
-) -> tuple[int | None, int]:
+    file: File, name: str, probe: dict[str, Any], picture: dict[str, Any], ffprobe: str,
+    listed: Listing, looks: list[Look]
+) -> tuple[tuple[int | None, int], list, list]:  # fmt: skip
     """Hold ffmpeg's packets and those of the looks at the first frame to a
-    second reader's: ffprobe lists every packet of the picture, none decoded,
-    in a read of the file of its own. Cut where it lists another number of
-    them, or of bytes, or where a look got fewer than it asked for and there
-    are, or one that is none of these: a disk that says a file ends where it
-    doesn't ends a reader without an error. It runs under the scan's bounds,
-    as ffmpeg does. What it says is no reason of its own (it has words for
-    files that are well), only told with one. The place of the packet it lists
-    furthest in the file (None where it knows none), and the bytes of those
-    from its line on: by them the end of a transport stream is told."""
-    p = subprocess.Popen(
-        [ffprobe, "-v", "error", "-threads", str(PLAN["bounds"]["threads"]),
-         *every(name), *form(name), "-select_streams", str(index),
-         "-show_entries", "packet=size,pos", "-of", "csv=p=0", file.arg],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, **file.handed(),
-    )  # fmt: skip
-    said, hears = heard(p)
-    sound, packets, total = True, 0, 0
-    place, since = None, 0
-    missing = {x for look in looks for x in look.got}
-    for line in p.stdout:  # type: ignore[union-attr]
-        file.beat()
-        if m := _AGAIN.match(line):
-            size, at = int(m[1]), None if m[2] == b"N/A" else int(m[2])
-            packets, total, since = packets + 1, total + size, since + size
-            if at is not None and (place is None or at > place):
-                place, since = at, size
-            missing.discard((size, str(at)))
-        elif line.strip():
-            sound = False
-    p.stdout.close()  # type: ignore[union-attr]
-    code = p.wait()
-    hears.join(timeout=LISTED_S)
-    why = words(b" ".join(said))
-    if code != 0 or not sound:
-        raise Cut("ffprobe can't list its packets", why or f"it exited {code}")
+    second reader's, the reference's own (rec.packets_again): ffprobe lists
+    every packet of the picture, none decoded, in a read of the file of its
+    own. Cut where it lists another number of them, or of bytes, or where a
+    look got fewer than it asked for and there are, or one that is none of
+    these: a disk that says a file ends where it doesn't ends a reader without
+    an error. It runs under the scan's bounds, as ffmpeg does. What it says is
+    no reason of its own (it has words for files that are well), only told
+    with one. The same listing has the packets of the subtitle streams and of
+    the sounds: (the place of the picture's packet furthest in the file and the
+    bytes of those from its line on, by which the end of a transport stream is
+    told; how many lines each subtitle stream has, `subtitles`; when the
+    picture and each sound start, `starts`)."""
+    texts, sounds = ([x for x in probe["streams"] if x.get("codec_type") == kind]
+                     for kind in ("subtitle", "audio"))  # fmt: skip
+    opened = rec.Opened(file.arg, file, name)
+    until = time.monotonic() + PLAN["bounds"]["timeoutS"]
+    by = Reading(ffprobe, file.beat)
+    try:
+        with reading(by):
+            again = rec.packets_again(
+                opened, picture, [(x.asked, x.got) for x in looks], until, texts, sounds
+            )
+    except rec.CaptionsTimeout as e:
+        raise Cut("ffprobe was not done listing its packets", storage=True) from e
+    if by.hears is not None:
+        by.hears.join(timeout=LISTED_S)
+    why = words(b" ".join(by.said))
+    if again is None:
+        if by.listing is None:  # an MP4's starts, read before anything is listed
+            said = words(by.firsts[-1]) if by.firsts else ""
+            raise Cut("the first packets of its picture and its sounds could not be read",
+                      said or "ffprobe gave no answer")  # fmt: skip
+        raise Cut("ffprobe can't list its packets", why or f"it exited {by.listing.returncode}")
+    (packets, total, whole), last, subtitles, starts = again
     if (packets, total) != (listed.packets, listed.bytes):
         raise Cut(f"ffmpeg read {listed.packets} packets of {listed.bytes} bytes, ffprobe "
                   f"{packets} of {total}", why)  # fmt: skip
-    for look in looks:
-        if len(look.got) != min(look.asked, packets):
-            raise Cut(f"the read of its first frame got {len(look.got)} packets, not "
-                      f"{min(look.asked, packets)}", look.said)  # fmt: skip
-    if missing:
+    if not whole:
+        for look in looks:
+            if len(look.got) != min(look.asked, packets):
+                raise Cut(f"the read of its first frame got {len(look.got)} packets, not "
+                          f"{min(look.asked, packets)}", look.said)  # fmt: skip
         raise Cut("the read of its first frame got packets the file does not list",
                   looks[-1].said)  # fmt: skip
     # every packet got, and a read said to have failed all the same
-    lost(file, b"".join(said))
-    for look in looks:
-        lost(file, look.said.encode())
-    return place, since
+    for said in (b"".join(by.said), *by.firsts, *(x.said.encode() for x in looks)):
+        lost(file, said)
+    return last, subtitles, starts
 
 
 def every(name: str) -> list[str]:
@@ -457,7 +528,7 @@ def every_read(file: File, before: tuple, ffprobe: str, ffmpeg: str,
     if why:
         raise why
     frame, looks = first_frame(file, name, index, ffprobe)
-    last = packets_again(file, name, index, ffprobe, listed, looks)
+    last, subtitles, starts = packets_again(file, name, probe, picture, ffprobe, listed, looks)
     size = before[2]
     stream = rec.TransportPackets(probe, picture, last) if name == "mpegts" else None
     whole = rec.sha256_of(file, None, stream and stream.take)
@@ -482,6 +553,7 @@ def every_read(file: File, before: tuple, ffprobe: str, ffmpeg: str,
         "packets": listed.packets,
         "span": {"start": round(listed.start, 3), "end": round(listed.end, 3)},
         "hdr10plus": light, "sizeBytes": size, "qh1": before[4], "sha256": whole,
+        "subtitles": subtitles, "starts": starts,
         **{k: v for k, v in more.items() if v is not None},
     }  # fmt: skip
 

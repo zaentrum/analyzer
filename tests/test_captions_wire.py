@@ -114,7 +114,7 @@ def scanned(path: Path, how: dict) -> scan.PacketScan:
     """The scan made of the original at path, as the case has it: whole and
     without captions, but for what how says."""
     codec = (how.get("record") or {}).get("codec", "h264")
-    cut = {"form": 4, "codec": codec, "complete": False, "captions": "found" in how}
+    cut = {"form": 5, "codec": codec, "complete": False, "captions": "found" in how}
     of = {"container": "matroska,webm", "stream": 0, "streams": 1}
     if how.get("interrupted") or how.get("timed_out"):
         return scan.PacketScan(error="ended", **how)
@@ -131,6 +131,7 @@ def scanned(path: Path, how: dict) -> scan.PacketScan:
             "hdr10plus": False, "sizeBytes": SIZE, "qh1": qh1, "sha256": sha, "endsAt": SIZE,
             "chapters": 0, "firstFrame": {"primaries": "bt709", "transfer": "bt709",
                                           "matrix": "bt709", "sideData": []},
+            "subtitles": [], "starts": [{"index": 0, "at": 0.0, "priming": 0.0}],
             **how.get("record", {}),
         }  # fmt: skip
     return done

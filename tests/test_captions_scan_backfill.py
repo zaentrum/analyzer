@@ -19,7 +19,7 @@ from analyzer import captions_backfill, media
 from analyzer.katalog import KatalogClient
 from analyzer.pipelines import captions, scan
 
-RECORD = {"form": 4, "codec": "h264", "complete": True, "captions": False, "packets": 15000}
+RECORD = {"form": 5, "codec": "h264", "complete": True, "captions": False, "packets": 15000}
 OF = {"container": "matroska,webm", "stream": 0, "streams": 1}
 FFMPEG_715 = "ffmpeg version n7.1.5-12-g1fdbca85aa-20260731 Copyright (c) 2000-2025"
 
@@ -478,7 +478,7 @@ def test_a_claim_is_not_held_for_ever(
 
 
 def test_a_scan_cut_short_is_reported_with_why(fake_ffprobe, original, scanner, ffmpeg) -> None:
-    cut = {"form": 4, "codec": "h264", "complete": False, "captions": False}
+    cut = {"form": 5, "codec": "h264", "complete": False, "captions": False}
     scanner.answers = [scan.PacketScan(record=cut, of=OF, error="ffmpeg said: damaged",
                                        identity=captions.identity(original))]  # fmt: skip
     catalog = Catalog(item(original, **SCAN))

@@ -65,17 +65,27 @@ class Tools:
         """An ffprobe that answers a probe (of), lists a picture's packets of a
         byte each (rows, "size,place"), and shows the first of them and frames.
         body runs before it answers: LOOK says it looks at the first frame,
-        LIST that it lists every packet, asked how many it is asked for."""
+        LIST that it lists every packet, FIRST that it reads an MP4's first
+        ones, asked how many it is asked for. shown is a row as the listing
+        that was asked for writes it: with the times and flags of a packet, or,
+        of an MP4, without."""
         self._tool(
             "ffprobe",
-            "LOOK, LIST = '-show_frames' in a, 'packet=size,pos' in a\n"
-            "asked = int(a[a.index('-read_intervals') + 1].split('#')[1]) if LOOK else None\n"
+            "LOOK, LIST = '-show_frames' in a, 'csv=p=0' in a\n"
+            "FIRST = 'packet=pts_time,dts_time,flags:packet_side_data=skip_samples' in a\n"
+            "OF_ALL = any(x.startswith('packet=stream_index') for x in a)\n"
+            "shown = lambda x: x if 'packet=size,pos' in a or not x[:1].isdigit() else"
+            " ('0,' if OF_ALL else '') + f'0.500000,0.500000,{x},K__'\n"
+            "cut = LOOK or FIRST\n"
+            "asked = int(a[a.index('-read_intervals') + 1].split('#')[1]) if cut else None\n"
             f"rows, frames = [f'1,{{n}}' for n in range({packets})], {list(frames)!r}\n{body}\n"
             "if LOOK:\n"
             "    got = [dict(zip(('size', 'pos'), x.split(','))) for x in rows[:asked]]\n"
             "    print(json.dumps({'packets_and_frames': [{'type': 'packet', **x} for x in got]"
             " + [{'type': 'frame', **x} for x in frames]}))\n"
-            f"else:\n    print('\\n'.join(rows) if LIST else json.dumps({of!r}))",
+            "elif FIRST:\n    print(json.dumps({'packets': [{'pts_time': '0.5',"
+            " 'dts_time': '0.5', 'flags': 'K__'}]}))\n"
+            f"else:\n    print('\\n'.join(map(shown, rows)) if LIST else json.dumps({of!r}))",
         )
         return self
 
@@ -121,7 +131,7 @@ def ended(pid: int) -> bool:
     return gone(pid)
 
 
-CUT = {"form": 4, "codec": "h264", "complete": False, "captions": False}
+CUT = {"form": 5, "codec": "h264", "complete": False, "captions": False}
 
 
 def test_a_whole_scan_says_what_the_plan_asks_of_one(tools) -> None:
@@ -133,6 +143,7 @@ def test_a_whole_scan_says_what_the_plan_asks_of_one(tools) -> None:
         "packets": 5000, "span": {"start": 0.5, "end": 200.5}, "hdr10plus": False,
         "sizeBytes": len(FILM), "qh1": qh1, "sha256": sha, "endsAt": len(FILM), "chapters": 0,
         "firstFrame": {"primaries": "bt709", "transfer": None, "matrix": None, "sideData": ["a"]},
+        "subtitles": [], "starts": [{"index": 0, "at": 0.5, "priming": 0.0}],
     }  # fmt: skip
     assert rec.scan_of(s.record) is s.record  # one the deletion check can read
     assert s.of == {"container": "matroska,webm", "stream": 0, "streams": 1}
@@ -154,7 +165,8 @@ def test_a_whole_scan_says_what_the_plan_asks_of_one(tools) -> None:
     probed, looked, again = tools.runs("ffprobe")
     assert probed[2] == looked[2] == rec.CAPTION_BOUNDS["cpuS"] and again[2] == cpu
     assert again[0][:-1] == ["-v", "error", "-threads", "1", "-f", "matroska", "-select_streams",
-                             "0", "-show_entries", "packet=size,pos", "-of", "csv=p=0"]  # fmt: skip
+                             "0", "-show_entries", "packet=pts_time,dts_time,size,pos,flags",
+                             "-of", "csv=p=0"]  # fmt: skip
     assert again[0][-1].startswith("/dev/fd/") and again[1] >= scan_child.NICE
 
 
@@ -348,12 +360,106 @@ def test_what_ffprobe_says_of_a_file_it_read_whole_counts_for_nothing(tools) -> 
 def test_the_second_reader_is_bounded_as_the_scan_is(tools, monkeypatch) -> None:
     """It may take longer than a window's read, and gets on by each line."""
     monkeypatch.setattr(scan, "STALL_S", 2.0)
-    slow = ("if LIST:\n    for x in rows[:8]: print(x, flush=True); time.sleep(.5)\n"
+    slow = ("if LIST:\n    for x in rows[:8]: print(shown(x), flush=True); time.sleep(.5)\n"
             "    rows = rows[8:]")  # fmt: skip
     assert tools.probe(body=slow).scan().record["complete"]
     s = tools.probe(body="if LIST: time.sleep(60)").scan()
     assert (s.record, s.error) == (None, "the scan read nothing for 2 s") and s.storage
     assert ended(tools.runs("ffprobe")[-1][-1])
+
+
+SOUND = {"index": 1, "codec_type": "audio", "codec_name": "aac", "sample_rate": "48000",
+         "initial_padding": 1024, "time_base": "1/48000"}  # fmt: skip
+LINES = {"index": 2, "codec_type": "subtitle", "codec_name": "subrip"}
+PAGES = {"index": 3, "codec_type": "subtitle", "codec_name": "dvb_teletext"}
+# what the second reader lists beside the picture: a sound's packets, lines of
+# a subtitle and pages of teletext (stream, pts, dts, size, place, flags)
+BESIDE = ("if LIST:\n    for x in ('1,0.400000,0.400000,9,1,K__', '1,0.421000,0.421000,9,2,K__',"
+          " '2,1.000000,1.000000,7,3,K__', '2,2.000000,2.000000,7,4,K__', '3,N/A,N/A,7,5,K__'):"
+          " print(x)")  # fmt: skip
+
+
+def test_a_whole_scan_says_what_the_subtitles_hold_and_when_its_streams_start(tools) -> None:
+    film = {**PROBE, "streams": [*PROBE["streams"], SOUND, LINES, PAGES]}
+    s = tools.probe(film, body=BESIDE).scan()
+    assert s.error is None and s.record["complete"] and s.record["packets"] == 5000
+    assert s.record["starts"] == [{"index": 0, "at": 0.5, "priming": 0.0},
+                                  {"index": 1, "at": 0.4, "priming": 0.021}]  # fmt: skip
+    assert s.record["subtitles"] == [{"index": 2, "events": 2}, {"index": 3, "events": None}]
+    again = tools.runs("ffprobe")[-1][0]
+    assert "-select_streams" not in again  # every stream, in the one listing
+    assert len(tools.runs("ffprobe")) == 3  # the probe, the first frame, the listing
+
+
+def test_the_second_reader_is_the_one_named_never_the_path_s(tools, tmp_path, monkeypatch) -> None:
+    """The reference asks for "ffprobe": the one on the PATH is not the
+    pipeline's."""
+    other = tmp_path / "path"
+    other.mkdir()
+    (other / "ffprobe").write_text(f"#!/bin/sh\ntouch {tmp_path}/ran\nexit 1\n")
+    (other / "ffprobe").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{other}{os.pathsep}{os.environ['PATH']}")
+    film = {**PROBE, "format": {**PROBE["format"], "format_name": rec.CHAPTER_CONTAINER}}
+    for of in (PROBE, film):
+        assert tools.probe(of).scan().record["complete"]
+    assert not (tmp_path / "ran").exists()
+
+
+def test_the_reference_has_its_own_tools_again_after_a_scan(tools, monkeypatch) -> None:
+    assert here(tools, monkeypatch)["scan"]["complete"]
+    assert rec.subprocess is subprocess
+    tools.probe(body="if LIST: sys.exit(1)")
+    with pytest.raises(scan_child.Cut):
+        here(tools, monkeypatch)
+    assert rec.subprocess is subprocess
+
+
+MP4 = {**PROBE, "format": {**PROBE["format"], "format_name": rec.CHAPTER_CONTAINER},
+       "streams": [*PROBE["streams"], SOUND]}  # fmt: skip
+FIRSTS = "the first packets of its picture and its sounds could not be read"
+
+
+@pytest.mark.parametrize(("body", "why", "storage"), [
+    ("sys.stderr.write('Input/output error'); sys.exit(1)", f"{FIRSTS}: Input/output error", True),
+    ("sys.stderr.write('Invalid data found'); sys.exit(1)", f"{FIRSTS}: Invalid data found", False),
+    ("print('{'); sys.exit()", f"{FIRSTS}: ffprobe gave no answer", False),
+], ids=["disk", "said", "no answer"])  # fmt: skip
+@pytest.mark.parametrize("read", ["%+#1", "%+#48"], ids=["a sound", "the picture"])
+def test_a_failed_read_of_an_mp4_s_first_packets_is_no_whole_scan(
+    tools, read, body, why, storage
+) -> None:
+    s = tools.probe(MP4, body=f"if FIRST and {read!r} in a:\n    {body}").scan()
+    assert s.record == CUT and (s.error, s.storage) == (why, storage)
+
+
+@pytest.mark.parametrize("read", ["%+#1", "%+#48"], ids=["a sound", "the picture"])
+def test_a_first_read_of_an_mp4_that_ends_well_and_says_a_read_failed_is_the_disk_s(
+    tools, read
+) -> None:
+    said = "sys.stderr.write('[mov,mp4,m4a @ 0x1] Read error at pos. 9 (0x9)')"
+    s = tools.probe(MP4, body=f"if FIRST and {read!r} in a:\n    {said}").scan()
+    assert s.record == CUT and s.storage and "Read error" in s.error
+
+
+def test_a_first_read_of_an_mp4_that_gives_no_answer_in_its_time_is_no_whole_scan(
+    tools, monkeypatch
+) -> None:
+    monkeypatch.setattr(rec, "CAPTION_TIMEOUT", 2)
+    said = "sys.stderr.write('x: Input/output error'); sys.stderr.flush(); time.sleep(30)"
+    tools.probe(MP4, body=f"if FIRST:\n    {said}")
+    with pytest.raises(scan_child.Cut, match=f"{FIRSTS}: x: Input/output error") as e:
+        here(tools, monkeypatch)
+    assert e.value.storage
+
+
+def test_a_listing_the_reference_gives_up_on_is_the_disk_s(tools, monkeypatch) -> None:
+    """The reference's own watch of the listing (its plan's stallS), in the
+    scan's process as the parent's is."""
+    monkeypatch.setitem(rec.CAPTION_SCAN["bounds"], "stallS", 1)
+    tools.probe(body="if LIST: time.sleep(30)")
+    with pytest.raises(scan_child.Cut, match="ffprobe was not done listing its packets") as e:
+        here(tools, monkeypatch)
+    assert e.value.storage
 
 
 # ------------------------------------------------- the disk, and the file
@@ -530,7 +636,8 @@ def test_the_second_reader_says_where_the_last_packet_lies(tools, monkeypatch, r
     listing.packets, listing.bytes = len(rows), sum(int(x.split(",")[0]) for x in rows)
     tools.probe(body=f"rows = {rows!r}")
     file, ffprobe = scan_child.File(str(tools.file), beat), str(tools.dir / "ffprobe")
-    assert scan_child.packets_again(file, TS, 0, ffprobe, listing, []) == last
+    told = scan_child.packets_again(file, TS, PROBE, PROBE["streams"][0], ffprobe, listing, [])
+    assert told == (last, [], [{"index": 0, "at": 0.5, "priming": 0.0}])
 
 
 def test_a_transport_stream_is_told_to_its_last_packet(tools) -> None:

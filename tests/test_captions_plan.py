@@ -37,7 +37,7 @@ from analyzer.katalog import _captions_read
 from analyzer.pipelines import captions, scan
 
 PLAN_FILE = "caption-windows.json"  # the vendored reference, beside this file
-PLAN_SHA256 = "5cffc106a0f2ad944bf90aa02947f3ea58e9512d5f27f5754d09a3fce21c0111"
+PLAN_SHA256 = "8da5cf063abf1de5d00f9da924a3c0cf48931726d64ff3df9ea6cf42aa996590"
 # the plan's keys, and its words', every one of them read below
 KEYS = {"schema", "note", "start", "at", "minRate", "endTolerance", "tailS", "packets",
         "minFrames", "packetsShare", "gopPackets", "placeSlack", "shortReach", "wholeLeadingMax",
@@ -103,7 +103,7 @@ def test_the_read_keeps_the_plan_s_values() -> None:
 
 def test_the_scan_is_the_plan_s() -> None:
     ref = reference()["scan"]
-    assert ref == rec.CAPTION_SCAN and ref["form"] == 4
+    assert ref == rec.CAPTION_SCAN and ref["form"] == 5
     # it is made of every codec the read reads, and of no other
     assert set(scan.CODECS) == set(ref["codecs"]) == set(captions.VIDEO_CODECS)
     assert (scan.STALL_S, scan.TIMEOUT_S) == (ref["bounds"]["stallS"], ref["bounds"]["timeoutS"])

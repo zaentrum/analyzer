@@ -237,4 +237,104 @@ def make(folder: Path, ffmpeg: str) -> dict[str, Path]:
     wrote("hidden.mp4", plain + box(b"free", b"\xa5" * 70_000))
     wrote("beside.mp4", plain + clips["h264.mkv"].read_bytes())
     wrote("hidden.mkv", clips["film.mkv"].read_bytes() + b"\xec\x43\x00" + b"\xa5" * 768)
+    return clips | streams(folder, ffmpeg)
+
+
+def pgs(lines: int) -> bytes:
+    """A Blu-ray subtitle stream (.sup) of as many pictures as lines, each shown
+    for 0.3 s and then cleared: a display set to show it and one to clear it."""
+
+    def segment(at: float, kind: int, body: bytes) -> bytes:
+        return struct.pack(">2sIIBH", b"PG", round(at * 90000), 0, kind, len(body)) + body
+
+    out = b""
+    for n in range(lines):
+        row = b"\x00\x90\x01" + b"\x00\x00"  # sixteen pixels of colour 1, end of line
+        picture = struct.pack(">HH", 16, 8) + row * 8
+        window = struct.pack(">BBHHHH", 1, 0, 8, 8, 16, 8)
+        for at, shown in ((0.1 + n * 0.5, True), (0.4 + n * 0.5, False)):
+            state = struct.pack(">HHBHBBBB", 160, 120, 0x10, 2 * n + (not shown), 0x80, 0, 0, shown)
+            what = struct.pack(">HBBHH", 0, 0, 0, 8, 8) if shown else b""
+            out += segment(at, 0x16, state + what) + segment(at, 0x17, window)
+            if shown:
+                out += segment(at, 0x14, b"\x00\x00\x01\xeb\x80\x80\xff")
+                size = len(picture).to_bytes(3, "big")
+                out += segment(at, 0x15, b"\x00\x00\x00\xc0" + size + picture)
+            out += segment(at, 0x80, b"")
+    return out
+
+
+def streams(folder: Path, ffmpeg: str) -> dict[str, Path]:
+    """The files by which what a scan says of the streams is held: sounds of
+    other codecs, rates and starts, MP4s cut without an encode, subtitles of
+    text and of pictures. Made with libx264 and ffmpeg's own encoders alone."""
+    clips: dict[str, Path] = {}
+
+    def ff(*args: str | Path) -> None:
+        subprocess.run([ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "fatal", "-y",
+                        *map(str, args)], check=True, capture_output=True)  # fmt: skip
+
+    def at(name: str) -> Path:
+        clips[name] = folder / name
+        return clips[name]
+
+    def picture(seconds: float = 2) -> list[str]:
+        return ["-f", "lavfi", "-i", f"testsrc2=size=160x120:rate={RATE}:duration={seconds}"]
+
+    def tone(rate: int = 48000, seconds: float = 2) -> list[str]:
+        return ["-f", "lavfi", "-i", f"sine=sample_rate={rate}:duration={seconds}"]
+
+    video = [*X264, "-x264-params", "bframes=0"]
+    for name, codec, rate, kinds in (
+        ("aac48", "aac", 48000, ("mkv", "mp4", "ts")),
+        ("aac24", "aac", 24000, ("mkv", "mp4")),
+        ("ac3", "ac3", 48000, ("mkv", "mp4", "ts")),
+        ("flac", "flac", 48000, ("mkv", "mp4")),
+    ):
+        for kind in kinds:
+            ff(*picture(), *tone(rate), "-map", "0:v", "-map", "1:a", *video, "-c:a", codec,
+               at(f"{name}.{kind}"))  # fmt: skip
+    for kind in ("mkv", "mp4", "ts"):
+        ff(*picture(), "-itsoffset", "0.4", *tone(), "-map", "0:v", "-map", "1:a", *video,
+           "-c:a", "ac3", at(f"late-sound.{kind}"))  # fmt: skip
+    ff(*picture(), *tone(), *tone(24000), "-map", "0:v", "-map", "1:a", "-map", "2:a", *video,
+       "-c:a:0", "ac3", "-c:a:1", "aac", at("two-sounds.mkv"))  # fmt: skip
+    # a sound that starts behind what a probe reads of the file
+    noise = ["-f", "lavfi", "-i", f"testsrc2=size=320x240:rate={RATE}:duration=9,"
+             "noise=alls=60:allf=t"]  # fmt: skip
+    for kind in ("mkv", "ts"):  # some 2 MB a second: a probe reads 5 MB
+        ff(*noise, "-itsoffset", "7", *tone(seconds=2), "-map", "0:v", "-map", "1:a",
+           *video, "-qp", "12", "-c:a", "ac3", at(f"far-sound.{kind}"))  # fmt: skip
+
+    # MP4s cut without an encode: their edit lists hide the pictures from the
+    # one keyframe to where they were cut, and a part of the sound
+    for name, more in (("long", ["-x264-params", "bframes=0:keyint=1000:scenecut=0"]),
+                       ("long-b", ["-x264-params", "bframes=3:keyint=1000:scenecut=0"])):
+        whole = folder / f"{name}.mp4"
+        ff(*picture(30), *tone(seconds=30), "-map", "0:v", "-map", "1:a", *X264, *more,
+           "-c:a", "aac", whole)  # fmt: skip
+        # behind 25 hidden pictures 48 packets have 16 and more; behind 75
+        # only 480 do; behind 550 neither does
+        for hidden, ss in ((25, "1"), (75, "3"), (550, "22")):
+            ff("-ss", ss, "-i", whole, "-c", "copy", at(f"cut-{name}-{hidden}.mp4"))
+
+    # subtitles: lines of text, a styled script, an MP4's text, pictures
+    lines = folder / "lines.srt"
+    lines.write_text("".join(
+        f"{n + 1}\n00:00:00,{n * 300 + 100:03d} --> 00:00:00,{n * 300 + 300:03d}\nline {n}\n\n"
+        for n in range(3)
+    ))  # fmt: skip
+    sup = folder / "pictures.sup"
+    sup.write_bytes(pgs(3))
+    base = [*picture(), *tone(), "-i", lines, "-map", "0:v", "-map", "1:a"]
+    ff(*base, "-map", "2:s", "-map", "2:s", *video, "-c:a", "aac", "-c:s:0", "srt",
+       "-c:s:1", "ass", at("text-subs.mkv"))  # fmt: skip
+    ff(*base, "-map", "2:s", *video, "-c:a", "aac", "-c:s", "mov_text", at("text-subs.mp4"))
+    ff(*picture(), "-i", sup, "-map", "0:v", "-map", "1:s", *video, "-c:s", "copy",
+       at("picture-subs.mkv"))  # fmt: skip
+    ff(*picture(), "-i", sup, "-map", "0:v", "-map", "1:s", *video, "-c:s", "dvbsub",
+       at("picture-subs.ts"))  # fmt: skip
+    data = clips["text-subs.mkv"].read_bytes()
+    middle = len(data) // 2
+    at("text-subs-torn.mkv").write_bytes(data[:middle] + b"\xff" * 3000 + data[middle + 3000 :])
     return clips

@@ -27,7 +27,7 @@ from analyzer.pipelines import captions, scan
 FFPROBE = os.environ.get("CAPTIONS_FFPROBE") or ""
 FFMPEG = os.environ.get("CAPTIONS_FFMPEG") or ""
 MAKER = os.environ.get("CAPTIONS_TEST_FFMPEG") or FFMPEG
-REFERENCE_SHA256 = "ae34d80eb4fbda6a8da5cbb902c2db44b8ed9937a7721a203dfc181a99d85923"
+REFERENCE_SHA256 = "249ab1530fd80f3c71c7e517a1811618d4650dd6c9584adb2d7d1a35efa98199"
 HERE = Path(__file__).parent
 
 
@@ -109,6 +109,43 @@ def test_every_file_is_recorded_as_the_reference_records_it(clips, on_path) -> N
 
 
 @real
+def test_a_scan_says_when_the_streams_start_and_what_the_subtitles_hold(clips, on_path) -> None:
+    """The same as the reference's in the test above; here, that they are what
+    the files are."""
+
+    def said(name: str) -> dict:
+        record = ours(clips[name]).record
+        assert record["complete"], name
+        return record
+
+    def sounds(name: str, key: str) -> list:
+        return [x[key] for x in said(name)["starts"][1:]]
+
+    assert [x["priming"] for x in said("aac48.mkv")["starts"]] == [0.0, 0.021]
+    for name, priming in (("aac48.mp4", 0.021), ("aac24.mkv", 0.043), ("aac24.mp4", 0.043),
+                          ("aac48.ts", 0.0), ("ac3.mkv", 0.005), ("flac.mkv", 0.0),
+                          ("flac.mp4", 0.0)):  # fmt: skip
+        assert sounds(name, "priming") == [priming], name
+    assert sounds("two-sounds.mkv", "priming") == [0.005, 0.043]
+    assert said("h264.mkv")["starts"] == [{"index": 0, "at": 0.0, "priming": 0.0}]
+    # a sound that starts behind the picture, and one behind all a probe reads
+    for name, at, after in (("late-sound.mkv", 0.4, 0.0), ("late-sound.mp4", 0.4, 0.0),
+                            ("far-sound.mkv", 7.0, 0.0)):  # fmt: skip
+        picture, sound = said(name)["starts"]
+        assert sound["at"] + sound["priming"] - picture["at"] == pytest.approx(at + after,
+                                                                              abs=0.03), name
+    # an MP4 cut without an encode: what its edit list hides is passed over,
+    # and where too many pictures lie hidden the start is not told
+    for name, told in (("cut-long-25.mp4", True), ("cut-long-75.mp4", True),
+                       ("cut-long-550.mp4", False), ("cut-long-b-75.mp4", True)):  # fmt: skip
+        assert (said(name)["starts"][0]["at"] is not None) == told, name
+    for name, events in (("text-subs.mkv", [3, 3]), ("text-subs.mp4", [3]),
+                         ("picture-subs.mkv", [6]), ("picture-subs.ts", [None]),
+                         ("h264.mkv", [])):  # fmt: skip
+        assert [x["events"] for x in said(name)["subtitles"]] == events, name
+
+
+@real
 def test_what_is_no_file_is_recorded_as_nothing(tmp_path, on_path) -> None:
     for path in (tmp_path / "none.mkv", tmp_path):
         assert rec.caption_scan(str(path), None) == {}
@@ -116,7 +153,7 @@ def test_what_is_no_file_is_recorded_as_nothing(tmp_path, on_path) -> None:
         assert got.record is None and got.error.startswith("no file to read")
 
 
-COPY, LIST, LOOK = "framecrc", "packet=size,pos", "-show_frames"
+COPY, LIST, LOOK = "framecrc", "csv=p=0", "-show_frames"
 NOT_TO_THE_END = "the packets of its picture aren't told to the end of its transport stream"
 
 
@@ -167,7 +204,7 @@ def test_a_reader_that_finds_the_end_too_early_leaves_no_whole_scan(
     tools = ends_early(tmp_path, monkeypatch, runs, short)
     got = ours(clips[clip], **tools)
     assert got.record == theirs(clips[clip])
-    assert got.record == {"form": 4, "codec": "h264", "complete": False, "captions": False}
+    assert got.record == {"form": 5, "codec": "h264", "complete": False, "captions": False}
     assert got.error.startswith(why)
 
 
