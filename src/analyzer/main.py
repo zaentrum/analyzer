@@ -209,6 +209,7 @@ def main() -> int:
                         lost = str(e) if isinstance(e, media.Interrupted) else None
                         if failed_reads.lost(item_id, src, lost):
                             plog.warning("packager.run.again", item_id=item_id, error=str(e))
+                            stop.wait(media.LOOK_EVERY_S)  # not on the heels of it
                             continue
                         plog.exception("packager.run.failed", item_id=item_id, error=str(e))
                     failed_reads.over(item_id)
