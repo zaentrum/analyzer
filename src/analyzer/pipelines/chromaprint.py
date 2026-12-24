@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+from collections.abc import Callable
+from functools import partial
 
 import structlog
 
@@ -83,7 +85,12 @@ FPCALC_FPS = 8.0
 def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list[dict]:
     """Return intro / credits segments inferred from cross-episode
     fingerprint agreement. Returns an empty list when not enough
-    siblings exist or fpcalc isn't installed (handled in worker)."""
+    siblings exist or fpcalc isn't installed (handled in worker).
+
+    A sibling a read of which failed (media.ReadFailed) is left out; where
+    that leaves a window with nothing agreed, it is no "nothing": the
+    failure is raised. media.Interrupted goes on up: the pass is made
+    again."""
     if duration_ms is None or duration_ms < 60_000:
         return []
     if not sibling_paths:
@@ -102,8 +109,9 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
     head_fps = _fingerprint(path, 0, min(INTRO_SCAN_SECONDS, duration_s))
     if head_fps:
         all_runs: list[list[tuple[int, int]]] = []
+        left_out: list[Exception] = []
         for sib in siblings:
-            sib_fps = _fingerprint(sib, 0, INTRO_SCAN_SECONDS)
+            sib_fps = _of_sibling(sib, partial(_fingerprint, sib, 0, INTRO_SCAN_SECONDS), left_out)
             if not sib_fps:
                 continue
             runs = _all_runs(head_fps, sib_fps)
@@ -123,6 +131,8 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
                     "label": f"chromaprint x{len(all_runs)}",
                 }
             )
+        elif left_out:
+            raise left_out[0]
 
     # ---------- credits ----------
     # Pick the run that starts EARLIEST in the tail window — the
@@ -134,9 +144,9 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
     tail_fps = _fingerprint(path, tail_start, duration_s)
     if tail_fps:
         all_runs = []
+        left_out = []
         for sib in siblings:
-            sib_dur = _file_duration(sib)
-            sib_tail = _fingerprint(sib, max(0.0, sib_dur - CREDITS_SCAN_SECONDS), None)
+            sib_tail = _of_sibling(sib, partial(_tail_fingerprint, sib), left_out)
             if not sib_tail:
                 continue
             runs = _all_runs(tail_fps, sib_tail)
@@ -159,6 +169,8 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
                     "label": f"chromaprint x{len(all_runs)}",
                 }
             )
+        elif left_out:
+            raise left_out[0]
 
     log.info("chromaprint.detected", path=path, segments=len(out), siblings=len(siblings))
     return out
@@ -166,6 +178,26 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
 
 
 # ---------------------------------------------------------------------------
+
+
+def _of_sibling(
+    path: str, read: Callable[[], list[int]], left_out: list[Exception]
+) -> list[int]:
+    """What read gives of the sibling at path; nothing, and why in left_out,
+    where a read of it failed."""
+    try:
+        return read()
+    except media.Interrupted:
+        raise
+    except media.ReadFailed as e:
+        log.warning("chromaprint.sibling_left_out", path=path, error=str(e)[:200])
+        left_out.append(e)
+        return []
+
+
+def _tail_fingerprint(path: str) -> list[int]:
+    """The fingerprint of a sibling's last CREDITS_SCAN_SECONDS."""
+    return _fingerprint(path, max(0.0, _file_duration(path) - CREDITS_SCAN_SECONDS), None)
 
 
 def _file_duration(path: str) -> float:
