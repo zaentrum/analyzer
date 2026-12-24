@@ -2,17 +2,21 @@
 
 MEDIA_ROOTS names the folders the originals lie under, separated by a colon:
 the media library, and each further volume a library may lie on. Empty (the
-default), nothing here does anything.
+default), no disk is looked at or waited for.
 
 A root is not ready when it is missing, empty (nothing in it but what a system
 puts there itself), or answers with an error of a disk that is away (_ERRNOS),
 or does not answer: then a file under it is not missing, and its title is
 waited for (NotReady). A file missing under a root that is there and holds
 something is really gone, a file under no root is as it ever was, and so is a
-root that may not be read (EACCES): a setting to mend. A tool may also say
-that the disk failed it while it read, and the disk be back before anybody
-looks: what it read is then no result (Interrupted). What it says of a file it
-writes is not of this disk.
+root that may not be read (EACCES): a setting to mend.
+
+A tool may say that a read of the storage failed it, and end well all the same,
+with the part it had read; the disk may be back before anybody looks. What it
+read is then no result (ReadFailed), under a root or not; under a root it is
+read again (Interrupted). What it says of a file it writes is not of this
+disk. Not every failed read is said in the storage's words, so a look at the
+file itself follows each tool's run (failed_read).
 
 A root is looked at only when a title under it asks: by its first entry, on a
 thread of its own, which is given up after LOOK_TIMEOUT_S. A wait for a root is
@@ -69,15 +73,31 @@ LOOK_ANEW_S = 600.0
 MOMENTS = 3
 
 # What ffmpeg, ffprobe and PyAV say of a read the disk failed (the texts of the
-# errors in _ERRNOS, Linux's and macOS's); and of a file that is not there,
-# which counts only where the line names it.
-_FAILED = re.compile(
-    r"Input/output error|Stale (?:NFS )?file handle"
+# errors in _ERRNOS and of a storage over the network that fails a read, Linux's
+# and macOS's, and ffmpeg's own words for a read that failed it); and of a file
+# that is not there, which counts only where the line names it. The one list of
+# these words: every run that reads a source is asked for them (failed_line).
+FAILED_WORDS = (
+    r"Input/output error|I/O error|Read error|Stale (?:NFS )?file handle"
     r"|(?:Transport endpoint|Socket) is not connected"
-    r"|(?:Connection|Operation) timed out|Host is down|No route to host"
+    r"|(?:Connection|Operation) timed out|Connection reset by peer|Remote I/O error"
+    r"|Network is (?:down|unreachable)|Host is down|No route to host"
     r"|No such device|Device not configured|Operation not supported by device"
 )
+_FAILED = re.compile(FAILED_WORDS)
 _GONE = "No such file or directory"
+# The same errors as a read of this process's own raises them (_unread).
+_READ_ERRNOS = (frozenset(_ERRNOS) - {errno.ENOENT, errno.ENOTDIR}) | {
+    errno.ECONNRESET, errno.ENETDOWN, errno.ENETUNREACH,
+    getattr(errno, "EREMOTEIO", errno.EIO),
+}
+# The places in the file a tool names (mov: "offset 0x2bd34: partial file",
+# Matroska: "File ended prematurely at pos. 5160"), how many of them are looked
+# at, and what a look reads there and at the file's two ends.
+_PLACE = re.compile(r"(?:offset|at pos\.) (0x[0-9a-fA-F]+|[1-9][0-9]*)")
+_PLACES = 4
+_PLACE_BYTES = 1 << 20
+_EDGE_BYTES = 1 << 16
 # Lines of ffmpeg's that repeat what the file says of itself (its title, its
 # chapters, its name), which may say anything.
 _ABOUT = (" ", "\t", "Input #", "Output #")
@@ -102,13 +122,18 @@ class NotReady(Exception):
         self.reason = reason
 
 
-class Interrupted(Exception):
-    """A tool that read a file under a root says the disk failed it (said)."""
+class ReadFailed(Exception):
+    """A tool that read path says a read of the storage failed (said): what it
+    read is no result, whatever its exit code."""
 
     def __init__(self, path: str, said: str) -> None:
         super().__init__(f"the disk failed the read: {said}")
         self.path = path
         self.said = said
+
+
+class Interrupted(ReadFailed):
+    """ReadFailed of a file under a root: the read is made again (Moments)."""
 
 
 class _Call(threading.Thread):
@@ -233,14 +258,12 @@ def there(path: str) -> bool:
     return root is None or check(root) is None
 
 
-def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
-    """The line by which a tool that read path says the disk failed it; None
-    where it says none, or path lies under no root. outputs are the files (or
-    folders) the tool writes: what it says of them, and of its writing at all,
-    is no word about path. A line need not name path: a read that fails often
-    does not."""
-    if root_of(path) is None:
-        return None
+def failed_line(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
+    """The line by which a tool that read path says a read of the storage
+    failed; None where it says none. outputs are the files (or folders) the
+    tool writes: what it says of them, and of its writing at all, is no word
+    about path. A line need not name path: a read that fails often does
+    not."""
     for line in said.splitlines():
         if line.startswith(_ABOUT):
             continue
@@ -252,12 +275,56 @@ def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None
     return None
 
 
+def _read_at(path: str, places: list[int]) -> None:
+    """Read the file's start, its end, and at each of places."""
+    with open(path, "rb", buffering=0) as f:
+        end = max(os.fstat(f.fileno()).st_size - _EDGE_BYTES, 0)
+        for at, n in [(0, _EDGE_BYTES), (end, _EDGE_BYTES), *((p, _PLACE_BYTES) for p in places)]:
+            f.seek(at)
+            # a read may give what is before a bad place, and fail at the next
+            while n > 0 and (got := f.read(n)):
+                n -= len(got)
+
+
+def _unread(path: str, said: str) -> str | None:
+    """The storage's words where a read of this process's own fails for it, at
+    the places a tool named and at the file's two ends; None where they read,
+    as a file's that is cut short do, or fail for something else."""
+    places = [int(p, 0) for p in dict.fromkeys(_PLACE.findall(said))][:_PLACES]
+    call = _Call(partial(_read_at, path, places))
+    call.start()
+    call.join(LOOK_TIMEOUT_S)
+    if call.is_alive():
+        return f"{os.strerror(errno.ETIMEDOUT)}: {path}"
+    if call.error is None or call.error.errno not in _READ_ERRNOS:
+        return None
+    return f"{os.strerror(call.error.errno)}: {path}"
+
+
+def failed_read(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
+    """What says that a tool's read of path was failed by the storage: the line
+    by which it says so (failed_line), else what a look of this process's own
+    finds. Not every failed read is said in words of the storage: ffmpeg may
+    call one a partial file, as it calls a file cut short, or say nothing."""
+    return failed_line(path, said, outputs) or _unread(path, said)
+
+
+def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
+    """failed_line of a file under a root, which is waited for and read again;
+    None where path lies under none."""
+    if root_of(path) is None:
+        return None
+    return failed_line(path, said, outputs)
+
+
 def heard(path: str, said: str | None, outputs: tuple[str, ...] = ()) -> None:
-    """Raises Interrupted where what a tool said of its read of path is that
-    the disk failed it (said_lost)."""
-    line = said_lost(path, said or "", outputs)
+    """Raises where a tool's read of path was failed by the storage
+    (failed_read): Interrupted where path lies under a root, else ReadFailed.
+    To be asked of every run of a tool that reads a source, whatever its exit
+    code."""
+    line = failed_read(path, said or "", outputs)
     if line is not None:
-        raise Interrupted(path, line)
+        raise (Interrupted if root_of(path) is not None else ReadFailed)(path, line)
 
 
 class Moments:

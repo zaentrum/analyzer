@@ -176,7 +176,11 @@ def test_without_a_root_nothing_is_looked_at(
     monkeypatch.setenv("MEDIA_ROOTS", setting)
     monkeypatch.setattr(media.os, "scandir", lambda _p: pytest.fail("looked"))
     media.require(str(tmp_path / "gone" / "a.mkv"))
-    media.heard(str(tmp_path / "a.mkv"), f"{tmp_path}/a.mkv: Input/output error")
+    path, said = str(tmp_path / "a.mkv"), f"{tmp_path}/a.mkv: Input/output error"
+    assert media.said_lost(path, said) is None
+    with pytest.raises(media.ReadFailed) as raised:  # no result, and nothing to wait for
+        media.heard(path, said)
+    assert not isinstance(raised.value, media.Interrupted)
 
 
 def test_a_look_reads_the_root_up_to_its_first_content_alone(

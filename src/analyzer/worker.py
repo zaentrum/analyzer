@@ -237,7 +237,9 @@ def analyze_one(
     chapter_segments = chapter_result.segments
     chapter_atoms    = chapter_result.chapters
     media.require(item.path)
-    if patient and not chapter_result.ok:
+    # a header read the disk failed is made again; under no root it is a
+    # failed read, which fails the chapter step below and ends no pass
+    if patient and not chapter_result.ok and media.said_lost(item.path, chapter_result.error or ""):
         media.heard(item.path, chapter_result.error)
 
     # The file's length, measured once: every rule about the title's end goes
@@ -247,8 +249,8 @@ def analyze_one(
             item.path, chapter_result.read.length_ms if chapter_result.read else None,
             item.duration_ms, item_id=item.id,
         )
-    except media.Interrupted:
-        if patient:
+    except media.ReadFailed as e:  # no length of a read that was cut short
+        if _of_the_disk(e, patient):
             raise
         duration_ms = item.duration_ms
     media.require(item.path)
@@ -457,7 +459,7 @@ def analyze_one(
     # segments just fused) and submit it as artwork. Best-effort — never fails the
     # analyze pass.
     if client is not None:
-        _maybe_extract_keyframe(item, fused or [], client, duration_ms)
+        _maybe_extract_keyframe(item, fused or [], client, duration_ms, patient=patient)
 
     return AnalyzeResult(segments=fused, chapters=chapters_read, steps=steps)
 
@@ -536,8 +538,14 @@ class _NoPictureYet(media.NotReady):
     (run_event_consumer)."""
 
 
+class _PictureReadFailed(media.Interrupted):
+    """The disk failed a read for the title's picture, and is there: the pass
+    is remembered as not done, as with _NoPictureYet."""
+
+
 def _maybe_extract_keyframe(
     item: ClaimedItem, segments: list[dict], client: KatalogClient, duration_ms: int | None,
+    *, patient: bool = True,
 ) -> None:
     """Fill a missing poster/backdrop from a video keyframe. Episodes get it as
     their BACKDROP (poster stays the series image, so each episode shows a unique
@@ -560,6 +568,8 @@ def _maybe_extract_keyframe(
         media.require(item.path)  # no picture of a disk that went is not final
     except media.NotReady as e:
         raise _NoPictureYet(e.root, e.reason) from None
+    if patient and isinstance(failed, media.Interrupted):
+        raise _PictureReadFailed(failed.path, failed.said)
     if failed is not None:
         log.warning("keyframe.extract_failed", item_id=item.id, error=str(failed)[:200])
         return
@@ -765,6 +775,8 @@ def run_event_consumer(
                 kafka.rewind(consumer, msg)
                 stop.wait(media.LOOK_EVERY_S)
             except media.Interrupted as e:
+                if isinstance(e, _PictureReadFailed):
+                    again.add(place)
                 failed_reads.add(place)
                 log.warning("consumer.read_failed_by_disk",
                             item_id=kafka.parse_item_id(msg.value()), said=e.said)
