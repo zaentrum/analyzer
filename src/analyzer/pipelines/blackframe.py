@@ -17,6 +17,7 @@ import subprocess
 import structlog
 
 from .. import media
+from . import ToolDied
 
 log = structlog.get_logger(__name__)
 
@@ -51,10 +52,12 @@ def detect(path: str, duration_ms: int | None) -> list[dict]:
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
-    except subprocess.TimeoutExpired:
-        log.warning("blackframe.timeout", path=path)
-        return []
+    except subprocess.TimeoutExpired as e:
+        media.heard(path, (e.stderr or b"").decode("utf-8", "replace"))
+        raise ToolDied("ffmpeg did not end the black-frame scan in 600 s") from None
     media.heard(path, result.stderr)  # half a scan is not "no black"
+    if result.returncode < 0:
+        raise ToolDied(f"the black-frame scan's ffmpeg died of signal {-result.returncode}")
 
     # blackdetect writes to stderr.
     segments: list[dict] = []

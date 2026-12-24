@@ -16,6 +16,7 @@ import subprocess
 import structlog
 
 from .. import media
+from . import ToolDied
 
 log = structlog.get_logger(__name__)
 
@@ -78,10 +79,12 @@ def _scan_window(path: str, start_s: float, end_s: float) -> list[tuple[float, f
     ]
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-    except subprocess.TimeoutExpired:
-        log.warning("silence.timeout", path=path)
-        return []
+    except subprocess.TimeoutExpired as e:
+        media.heard(path, (e.stderr or b"").decode("utf-8", "replace"))
+        raise ToolDied("ffmpeg did not end the silence scan in 300 s") from None
     media.heard(path, result.stderr)  # half a scan is not "no silence"
+    if result.returncode < 0:
+        raise ToolDied(f"the silence scan's ffmpeg died of signal {-result.returncode}")
 
     pending_start: float | None = None
     out: list[tuple[float, float]] = []

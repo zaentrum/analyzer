@@ -20,6 +20,7 @@ to compute (no GPU, finishes in seconds per episode)."""
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
 import tempfile
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from functools import partial
 import structlog
 
 from .. import media
+from . import ToolDied
 from .length import probe
 
 log = structlog.get_logger(__name__)
@@ -37,6 +39,8 @@ log = structlog.get_logger(__name__)
 # without finding more matches.
 INTRO_SCAN_SECONDS = 600
 CREDITS_SCAN_SECONDS = 300
+# How long one fingerprint may take.
+FPCALC_TIMEOUT_S = 180
 
 # Tile size for the sliding-window cross-correlation, in fingerprint
 # frames. fpcalc frames at ~0.124s, so 30 frames ≈ 3.7s. Below this the
@@ -87,10 +91,10 @@ def detect(path: str, duration_ms: int | None, sibling_paths: list[str]) -> list
     fingerprint agreement. Returns an empty list when not enough
     siblings exist or fpcalc isn't installed (handled in worker).
 
-    A sibling a read of which failed (media.ReadFailed) is left out; where
-    that leaves a window with nothing agreed, it is no "nothing": the
-    failure is raised. media.Interrupted goes on up: the pass is made
-    again."""
+    A sibling a read of which failed (media.ReadFailed), or whose ffmpeg
+    died (ToolDied), is left out; where that leaves a window with nothing
+    agreed, it is no "nothing": the failure is raised. media.Interrupted
+    goes on up: the pass is made again."""
     if duration_ms is None or duration_ms < 60_000:
         return []
     if not sibling_paths:
@@ -184,12 +188,12 @@ def _of_sibling(
     path: str, read: Callable[[], list[int]], left_out: list[Exception]
 ) -> list[int]:
     """What read gives of the sibling at path; nothing, and why in left_out,
-    where a read of it failed."""
+    where a read of it failed or its ffmpeg died."""
     try:
         return read()
     except media.Interrupted:
         raise
-    except media.ReadFailed as e:
+    except (media.ReadFailed, ToolDied) as e:
         log.warning("chromaprint.sibling_left_out", path=path, error=str(e)[:200])
         left_out.append(e)
         return []
@@ -212,8 +216,10 @@ def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
     fpcalc on Debian/Ubuntu is built against a minimal libavformat that
     can't read MKV containers (which is most of the catalogue). Pipe
     ffmpeg's WAV output into fpcalc -raw -json -length N - instead so
-    fpcalc only sees PCM. Empty list on any failure (no binary, decode
-    error, JSON parse failure) — the caller treats that as 'no signal'."""
+    fpcalc only sees PCM. Empty list on a failure (no binary, decode
+    error, JSON parse failure) — the caller treats that as 'no signal'. Not
+    so where ffmpeg was killed or the two ran out of time (ToolDied), or a
+    read failed (media.heard)."""
     length = (end_s - start_s) if (end_s is not None and end_s > start_s) else 600.0
     ff_cmd = [
         "ffmpeg",
@@ -240,16 +246,22 @@ def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
             # Close our handle to ffmpeg's stdout so it gets SIGPIPE when fpcalc exits.
             if ff.stdout is not None:
                 ff.stdout.close()
+            timed_out = False
             try:
-                out, err = fp.communicate(timeout=180)
+                out, err = fp.communicate(timeout=FPCALC_TIMEOUT_S)
             except subprocess.TimeoutExpired:
+                timed_out = True
                 fp.kill()
                 ff.kill()
                 log.warning("chromaprint.fpcalc_timeout", path=path)
-                return []
             ff.wait(timeout=30)
             said.seek(0)
             media.heard(path, said.read().decode("utf-8", "replace"))
+            if timed_out:
+                raise ToolDied(f"ffmpeg and fpcalc did not end in {FPCALC_TIMEOUT_S} s")
+            # SIGPIPE: fpcalc had enough and closed the pipe
+            if ff.returncode < 0 and ff.returncode != -signal.SIGPIPE:
+                raise ToolDied(f"the fingerprint's ffmpeg died of signal {-ff.returncode}")
     except FileNotFoundError as e:
         log.warning("chromaprint.binary_missing", missing=str(e))
         return []
