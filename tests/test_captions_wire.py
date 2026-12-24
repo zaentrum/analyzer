@@ -304,8 +304,12 @@ def test_the_fixture_has_every_kind_of_scan_and_of_giving_back() -> None:
             o = body["original"]
             s = o.get("scan", {})
             scans[name[5:]] = (c["verdict"], s.get("complete"), s.get("captions"), "scanError" in o)
+            # every report of a scan, a failed one too, names the record logic
+            # it was made by, beside the record: the record's keys are the plan's
+            assert o["scanLogic"] == rec.LIBV2_RECORDS, name
+            assert not s or rec.scan_of(s) is not None or "scanError" in o, name
         else:
-            assert not {"scan", "scanOf", "scanError"} & set(body["original"]), name
+            assert not {"scan", "scanOf", "scanError", "scanLogic"} & set(body["original"]), name
     assert given == {
         "stopping": ("given back", {"reason": "stopping"}),
         "deadline": ("given back", {"reason": "deadline", "seconds": 3700}),

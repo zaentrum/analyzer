@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
+from .libv2_records import LIBV2_RECORDS
+
 if TYPE_CHECKING:
     from .pipelines.captions import CaptionsRead
 
@@ -950,12 +952,15 @@ def _captions_read(r: CaptionsRead) -> dict[str, Any]:
 
 def _packet_scan(s: Any) -> dict[str, Any]:
     """The scan of every packet as a captions PUT carries it: its record as
-    the plan has it (scan), what it was made of (scanOf), and why it is not
-    complete (scanError)."""
+    the plan has it (scan), what it was made of (scanOf), why it is not
+    complete (scanError), and the record logic it was made by (scanLogic).
+    That one stands beside the record, not in it: the record logic reads no
+    record with a key the plan's doesn't have."""
     if s is None:
         return {}
-    return {k: v for k, v in (("scan", s.record), ("scanOf", s.of),
+    said = {k: v for k, v in (("scan", s.record), ("scanOf", s.of),
                               ("scanError", s.error)) if v is not None}  # fmt: skip
+    return {**said, "scanLogic": LIBV2_RECORDS} if said else {}
 
 
 def _no_constant(constant: str) -> None:

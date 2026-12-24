@@ -501,7 +501,7 @@ def test_a_file_that_is_another_after_its_windows_gives_no_result(
         worker(catalog, fake_ffprobe(), ffmpeg).claim_once()
         r = catalog.reported
         assert r["error"].startswith("the file changed while it was read")
-        assert not {"scan", "scanOf", "captionWindows", "qh1"} & set(r)
+        assert not {"scan", "scanOf", "scanLogic", "captionWindows", "qh1"} & set(r)
 
 
 def test_a_file_written_over_between_its_windows_and_its_scan_gives_no_result(
