@@ -14,8 +14,8 @@ root that may not be read (EACCES): a setting to mend.
 A tool may say that a read of the storage failed it, and end well all the same,
 with the part it had read; the disk may be back before anybody looks. What it
 read is then no result (ReadFailed), under a root or not; under a root it is
-read again (Interrupted). What it says of a file it writes is not of this
-disk. Not every failed read is said in the storage's words, so a look at the
+read again (Interrupted), and so under none where no answer came at all. What
+it says of a file it writes is not of this disk. Not every failed read is said in the storage's words, so a look at the
 file itself follows each tool's run (failed_read).
 
 A root is looked at only when a title under it asks: by its first entry, on a
@@ -72,6 +72,8 @@ LOOK_ANEW_S = 600.0
 # its root is there: from then on it is that file's doing.
 MOMENTS = 3
 
+# A look of this process's own that did not return in time (_unread).
+NO_ANSWER = "no answer from the storage"
 # What ffmpeg, ffprobe and PyAV say of a read the disk failed (the texts of the
 # errors in _ERRNOS and of a storage over the network that fails a read, Linux's
 # and macOS's, and ffmpeg's own words for a read that failed it); and of a file
@@ -83,6 +85,7 @@ FAILED_WORDS = (
     r"|(?:Connection|Operation) timed out|Connection reset by peer|Remote I/O error"
     r"|Network is (?:down|unreachable)|Host is down|No route to host"
     r"|No such device|Device not configured|Operation not supported by device"
+    f"|{NO_ANSWER}"
 )
 _FAILED = re.compile(FAILED_WORDS)
 _GONE = "No such file or directory"
@@ -133,7 +136,8 @@ class ReadFailed(Exception):
 
 
 class Interrupted(ReadFailed):
-    """ReadFailed of a file under a root: the read is made again (Moments)."""
+    """ReadFailed of a read that is made again (Moments): of a file under a
+    root, or of one that gave no answer."""
 
 
 class _Call(threading.Thread):
@@ -295,7 +299,7 @@ def _unread(path: str, said: str) -> str | None:
     call.start()
     call.join(LOOK_TIMEOUT_S)
     if call.is_alive():
-        return f"{os.strerror(errno.ETIMEDOUT)}: {path}"
+        return f"{NO_ANSWER} in {LOOK_TIMEOUT_S:g} s: {path}"
     if call.error is None or call.error.errno not in _READ_ERRNOS:
         return None
     return f"{os.strerror(call.error.errno)}: {path}"
@@ -309,22 +313,27 @@ def failed_read(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | No
     return failed_line(path, said, outputs) or _unread(path, said)
 
 
+def _read_again(path: str, line: str) -> bool:
+    """Whether a failed read is waited for and made again: of a file under a
+    root, and under none of one that gave no answer, which is the storage's
+    wherever it lies."""
+    return root_of(path) is not None or NO_ANSWER in line.replace(path, "")
+
+
 def said_lost(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | None:
-    """failed_line of a file under a root, which is waited for and read again;
-    None where path lies under none."""
-    if root_of(path) is None:
-        return None
-    return failed_line(path, said, outputs)
+    """failed_line of a read that is made again (_read_again); else None."""
+    line = failed_line(path, said, outputs)
+    return line if line is not None and _read_again(path, line) else None
 
 
 def heard(path: str, said: str | None, outputs: tuple[str, ...] = ()) -> None:
     """Raises where a tool's read of path was failed by the storage
-    (failed_read): Interrupted where path lies under a root, else ReadFailed.
-    To be asked of every run of a tool that reads a source, whatever its exit
-    code."""
+    (failed_read): Interrupted where the read is made again (_read_again),
+    else ReadFailed. To be asked of every run of a tool that reads a source,
+    whatever its exit code."""
     line = failed_read(path, said or "", outputs)
     if line is not None:
-        raise (Interrupted if root_of(path) is not None else ReadFailed)(path, line)
+        raise (Interrupted if _read_again(path, line) else ReadFailed)(path, line)
 
 
 class Moments:
