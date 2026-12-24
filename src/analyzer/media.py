@@ -101,9 +101,15 @@ _PLACE = re.compile(r"(?:offset|at pos\.) (0x[0-9a-fA-F]+|[1-9][0-9]*)")
 _PLACES = 4
 _PLACE_BYTES = 1 << 20
 _EDGE_BYTES = 1 << 16
+# How many looks may hang at once under one root (those under none count as
+# one): a thread that hangs in a read can't be stopped, so no more are started,
+# and a file there counts as giving no answer.
+_HUNG_MAX = 4
 # Lines of ffmpeg's that repeat what the file says of itself (its title, its
 # chapters, its name), which may say anything.
 _ABOUT = (" ", "\t", "Input #", "Output #")
+# What stands for the path in a line that is looked at (failed_line).
+_PATH = "\0"
 # Lines that are not of the file read: of ffmpeg's writer, encoders and muxers
 # (what they could not do is of an output), and of a hardware device.
 _ELSEWHERE = re.compile(
@@ -162,6 +168,8 @@ _lock = threading.Lock()
 # a look that has not returned, but once after LOOK_ANEW_S.
 _looks: dict[str, _Call] = {}
 _hung: dict[str, _Call] = {}
+# By root, the looks at files that have not returned (_unread).
+_stuck: dict[str | None, list[_Call]] = {}
 # The roots waited for: why the wait began, and when.
 _waiting: dict[str, tuple[str, float]] = {}
 _waits: dict[str, int] = dict.fromkeys(REASONS, 0)
@@ -268,21 +276,26 @@ def failed_line(path: str, said: str, outputs: tuple[str, ...] = ()) -> str | No
     tool writes: what it says of them, and of its writing at all, is no word
     about path. A line need not name path: a read that fails often does
     not."""
-    for line in said.splitlines():
+    # the file's own name may say anything, on a line of its own too: it is
+    # taken out before the lines are told apart, which end as a text's do (a
+    # U+2028 in a name or a title ends none)
+    for line in re.split(r"[\r\n]+", said.replace(path, _PATH)):
         if line.startswith(_ABOUT):
             continue
-        rest = line.replace(path, "")  # the file's own name may say anything
+        rest = line.replace(_PATH, "")
         if _ELSEWHERE.search(rest) or any(o in rest for o in outputs if o not in ("", "-")):
             continue
-        if _FAILED.search(rest) or (_GONE in line and path in line):
-            return line.strip()[-300:]
+        if _FAILED.search(rest) or (_GONE in line and _PATH in line):
+            return line.replace(_PATH, path).strip()[-300:]
     return None
 
 
 def _read_at(path: str, places: list[int]) -> None:
-    """Read the file's start, its end, and at each of places."""
+    """Read the file's start, its end, and at each of places that lies in it."""
     with open(path, "rb", buffering=0) as f:
-        end = max(os.fstat(f.fileno()).st_size - _EDGE_BYTES, 0)
+        size = os.fstat(f.fileno()).st_size
+        end = max(size - _EDGE_BYTES, 0)
+        places = [p for p in places if p < size]  # a tool may name any number
         for at, n in [(0, _EDGE_BYTES), (end, _EDGE_BYTES), *((p, _PLACE_BYTES) for p in places)]:
             f.seek(at)
             # a read may give what is before a bad place, and fail at the next
@@ -296,10 +309,18 @@ def _unread(path: str, said: str) -> str | None:
     as a file's that is cut short do, or fail for something else."""
     places = [int(p, 0) for p in dict.fromkeys(_PLACE.findall(said))][:_PLACES]
     call = _Call(partial(_read_at, path, places))
+    no_answer = f"{NO_ANSWER} in {LOOK_TIMEOUT_S:g} s: {path}"
+    root = root_of(path)
+    with _lock:
+        stuck = _stuck[root] = [c for c in _stuck.get(root, []) if c.is_alive()]
+        if len(stuck) >= _HUNG_MAX:
+            return no_answer
     call.start()
     call.join(LOOK_TIMEOUT_S)
     if call.is_alive():
-        return f"{NO_ANSWER} in {LOOK_TIMEOUT_S:g} s: {path}"
+        with _lock:
+            _stuck[root].append(call)
+        return no_answer
     if call.error is None or call.error.errno not in _READ_ERRNOS:
         return None
     return f"{os.strerror(call.error.errno)}: {path}"
