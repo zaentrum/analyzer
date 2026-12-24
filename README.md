@@ -1279,7 +1279,8 @@ missing for it is made when the disk is back (not after a restart in between,
 where all the title's steps have their answer). A read the disk failed although
 the root is ready (ffmpeg or ffprobe report one of the errors above, not of
 something they write) is made again, three times in a row at most; then it
-counts as any failed read. So is a packaging (`/api/package/{item_id}`).
+counts as any failed read. So is a [packaging](#packaging-on-request), 10 s
+later.
 
 A tool may say a read failed and still exit 0, having read the file as far as
 it got: half a scan, half a fingerprint, some of the chapters, a package of half
@@ -1303,6 +1304,47 @@ places the tool named (`offset …`, `at pos. …`). A storage's error there, or
 answer in 10 s, is a failed read; a file that is cut short reads. What this does
 not see is a read that failed for a moment, or in a place nothing names, and was
 said in no word of the storage.
+
+One word of the storage is not one of its failures: of a Matroska file cut
+inside its header ffmpeg says that the file ended early and then, unable to open
+it, `Input/output error`. Where the tool failed, said both and no other word of
+a failed read, and the file itself reads, it is the file's doing: the steps find
+nothing in it, and its chapter read fails as a damaged file's, which the catalog
+counts. A storage that fails while a header is read makes ffmpeg say `Read error`
+as well. A read that fails at the file's very first bytes, and reads again by
+the time of the look, is not taken for one of these: nothing says the file ended
+early then.
+
+A look that gets no answer is the storage's wherever the file lies: with or
+without `MEDIA_ROOTS` the read is made again as above, the analyze pass's three
+times before a step fails. A look that hangs can't be stopped; at most four hang
+at once under one root (those under none count as one), and past that a file
+there counts as giving no answer.
+
+A scan that found nothing because its tool died says nothing either: the silence
+and black-frame steps fail where their ffmpeg is killed by a signal or does not
+end in time, and so does the fingerprint where its ffmpeg is killed or the run
+does not end. An exit code above 0 is no such death (a file without sound or
+picture ends so). The other episodes of a season are not the title's: one whose
+read failed, or whose ffmpeg died, is left out of the comparison, and only where
+nothing is agreed without it does `chromaprint` fail, to be run again. Where
+the length of a title can't be measured because the read of it failed, the steps
+that go by the length (`tidb`, `subtitle`, `blackframe`, `silence`,
+`chromaprint`) fail with it rather than take the catalog's runtime.
+
+The catalog tries a transient read again without end. The chapter backfill
+therefore reports a title whose read was refused for a third time, and every
+time after, as the file's failure, which the catalog counts, as long as the file
+itself reads; this count starts again with the analyzer.
+
+## Packaging on request
+
+`POST /api/package/{item_id}` queues one title to be packaged under
+`/var/lib/katalog/packages`, `GET` says where it stands. A folder that holds a
+finished package (`.complete` or `package.json`) is never packaged over: the
+request answers `409`, and the folder has to be taken away first. What an
+unfinished or failed run left is wiped only once the original's header has been
+read.
 
 ## Layout
 
