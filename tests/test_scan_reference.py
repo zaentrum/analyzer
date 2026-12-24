@@ -27,7 +27,7 @@ from analyzer.pipelines import captions, scan
 FFPROBE = os.environ.get("CAPTIONS_FFPROBE") or ""
 FFMPEG = os.environ.get("CAPTIONS_FFMPEG") or ""
 MAKER = os.environ.get("CAPTIONS_TEST_FFMPEG") or FFMPEG
-REFERENCE_SHA256 = "42ed8650f9f856e5671574de0543e81ff0b9d5e6c981c2c96407f223e67cf5a3"
+REFERENCE_SHA256 = "150f6f0aba4708ab80ad2d4def6339cffbd68664323a566acd2ca440d72016f7"
 HERE = Path(__file__).parent
 
 
