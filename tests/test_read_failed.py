@@ -411,7 +411,8 @@ def packaging(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, step: str, said: 
         "open(a[-1].replace('%04d', '0000'), 'wb').write(b'made')"
     ))
     stand_in(folder, "packager", (
-        "for d in ('hls/v0', 'hls/a0'):\n    os.makedirs(d, exist_ok=True)\n"
+        "if a != ['--version']:\n"  # asked its version, it is in the caller's folder
+        "    for d in ('hls/v0', 'hls/a0'):\n        os.makedirs(d, exist_ok=True)\n"
         "print('shaka 3')"
     ))
     return packager._item_root(ITEM, "movie")
