@@ -112,6 +112,19 @@ class PackageError(RuntimeError):
     .failed so operators can see what went wrong."""
 
 
+# What says that a folder holds a finished package: this packager's sentinel,
+# and the record of a package in the library's format.
+_FINISHED = (".complete", "package.json")
+
+
+def finished_package(item_id: str, item_type: str | None) -> Path | None:
+    """The file by which the item's folder holds a finished package, which
+    is not packaged over (it may be all there is of the title); None where it
+    holds none."""
+    root = _item_root(item_id, item_type)
+    return next((root / name for name in _FINISHED if (root / name).exists()), None)
+
+
 def _run_reading(
     args: list[str], src: Path, *writes: Path
 ) -> subprocess.CompletedProcess[str]:
@@ -155,7 +168,9 @@ def package_item(item_id: str, source_path: str, item_type: str | None = None) -
     """Package one item synchronously. Returns the written manifest.
 
     Safe to retry: a previous .failed or partial run is wiped before
-    re-attempting. Concurrent calls for the same item_id are NOT
+    re-attempting, once the original has been read. A folder that holds a
+    finished package (finished_package) is refused and left as it is.
+    Concurrent calls for the same item_id are NOT
     serialised here — the caller (the analyzer FastAPI layer) owns the
     queue.
 
@@ -167,18 +182,22 @@ def package_item(item_id: str, source_path: str, item_type: str | None = None) -
         raise PackageError(f"source not found: {source_path}")
 
     out_root = _item_root(item_id, item_type)
-    _reset_output_dir(out_root)
-    (out_root / ".packaging").write_text(
-        json.dumps({"started_at": datetime.now(UTC).isoformat(), "pid": os.getpid()})
-    )
+    held = finished_package(item_id, item_type)
+    if held is not None:
+        raise PackageError(f"a finished package is there, not packaged over: {held}")
 
     try:
-        probe = _ffprobe(src)
+        probe = _ffprobe(src)  # the original is read before anything is wiped
         if probe.video.get("codec_name") not in ("hevc", "h264"):
             raise PackageError(
                 f"video codec {probe.video.get('codec_name')!r} not supported "
                 "(passthrough only; HEVC and H.264 are the allowed input codecs)"
             )
+
+        _reset_output_dir(out_root)
+        (out_root / ".packaging").write_text(
+            json.dumps({"started_at": datetime.now(UTC).isoformat(), "pid": os.getpid()})
+        )
 
         # Stage source through ffmpeg if any audio track isn't already
         # AAC. shaka-packager doesn't encode audio — it only packages —
@@ -229,6 +248,7 @@ def package_item(item_id: str, source_path: str, item_type: str | None = None) -
         return manifest
 
     except Exception as e:
+        out_root.mkdir(parents=True, exist_ok=True)
         (out_root / ".packaging").unlink(missing_ok=True)
         (out_root / ".failed").write_text(
             json.dumps({"error": str(e), "at": datetime.now(UTC).isoformat()}, indent=2)

@@ -34,7 +34,7 @@ from fastapi.responses import PlainTextResponse
 from . import captions_backfill, chapter_backfill, media, pictures
 from .config import Config
 from .katalog import KatalogClient
-from .packager import package_item, package_status
+from .packager import finished_package, package_item, package_status
 from .worker import run_event_consumer
 
 
@@ -252,6 +252,12 @@ def main() -> int:
         item = client.get_item(item_id)
         if item is None:
             raise HTTPException(status_code=404, detail="item not found or has no primary asset")
+        held = finished_package(item_id, item.type)
+        if held is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"a finished package is there, not packaged over: {held}",
+            )
         with pkg_lock:
             if item_id in pkg_enqueued:
                 return {"state": "queued", "item_id": item_id, "alreadyEnqueued": True}
