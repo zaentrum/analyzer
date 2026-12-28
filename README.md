@@ -1372,7 +1372,35 @@ therefore reports a title whose read was refused for a third time, and every
 time after, as the file's failure, which the catalog counts, as long as the file
 itself reads; this count starts again with the analyzer.
 
+## Titles on several storages
+
+With several storages a worker record names its title's as `library.storage`
+(`id`, `name`, `platform`, `root`). With one it names none, and nothing of this
+section applies. Each further storage is mounted at its `root`, under
+`/var/lib/katalog-volumes/<name>`.
+
+Each storage bears a mark at its top, `.storage.json`. A storage that is
+missing, empty, bears another mark or does not answer within 10 seconds is
+away, never a storage that lost its files.
+
+| Met | Result |
+| --- | --- |
+| a record's read answered `503` with `reason` `storage-away` or `no-room` | nothing reported, the message done with: the catalog sends it again |
+| the storage away before a pass | the pass's unfinished steps `pending`, `waits_for=storage-away`; the next title |
+| the storage away under a pass | waited for up to 2 minutes, then the pass and its tools killed; steps as above |
+| a killed pass that has not ended | no title of its storage begun until it has |
+
+A pass over such a title is a process of its own, and the storage's mark is
+read every 5 seconds meanwhile: the mark decides, not the pass's pace. Nothing
+a pass found is written unless the mark is there. An intro is looked for among
+the siblings on the same storage. The backfills and the picture worker are not
+watched this way: the catalog hands them no title of a storage that is away.
+
 ## Packaging on request
+
+A title of a storage of several is not packaged on request (`409`): the
+packaging pipeline does it.
+
 
 `POST /api/package/{item_id}` queues one title to be packaged under
 `/var/lib/katalog/packages`, `GET` says where it stands. A folder that holds a
