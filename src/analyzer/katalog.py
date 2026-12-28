@@ -6,7 +6,11 @@ re-fetched on 401.
 Work is no longer claimed over HTTP — the analyzer is a pure Kafka
 consumer (see worker.run_event_consumer). This client only performs the
 per-item reads + writes the pipeline needs once an event has told it
-which item to process."""
+which item to process.
+
+Every request asks for names (mounts.ASK). Where an answer holds them, a
+file's path is made of its name here, where the answer is read, and what a
+report says of a path is the name again."""
 
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
+from . import mounts, names
 from .libv2_records import LIBV2_RECORDS
 
 if TYPE_CHECKING:
@@ -125,6 +130,12 @@ class CaptionsJob:
     packets: Any = None
     duration_ms: int | None = None
     scan: bool = False
+    # Whether the claim named its file, why that name can't be used here
+    # (answer, volume), and the names to ask the disk about before a read
+    # (mounts.check).
+    named: bool = False
+    fault: tuple[str, str] | None = None
+    opened: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -172,6 +183,12 @@ class ClaimedItem:
     # whether that one is not there.
     on: object = None
     away: bool = False
+    # Whether the record named its file, why a name of it can't be used here
+    # (answer, volume: nothing is opened then), and the names to ask the disk
+    # about before a pass (mounts.check).
+    named: bool = False
+    fault: tuple[str, str] | None = None
+    opened: tuple[str, ...] = ()
 
     @property
     def tmdb_id(self) -> str | None:
@@ -236,7 +253,7 @@ class KatalogClient:
         return self._token
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._ensure_token()}"}
+        return {"Authorization": f"Bearer {self._ensure_token()}", **mounts.ASK}
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx.Response:
         url = f"{self._base}{path}"
@@ -287,12 +304,20 @@ class KatalogClient:
 
     # -------------------------------------------------------- item detail
     @staticmethod
-    def _item_from_json(it: dict[str, Any]) -> ClaimedItem:
+    def _item_from_json(
+        it: dict[str, Any], headers: httpx.Headers | None = None
+    ) -> ClaimedItem:
         """Parse a katalog item-detail JSON object into ClaimedItem.
         Shared by get_item + siblings; tolerates missing optional keys
         so a partial payload never crashes the parse (only `id`, `type`,
-        and `path` are load-bearing for the pipeline)."""
+        and `path` are load-bearing for the pipeline). headers are the
+        answer's: they alone say whether it holds names."""
+        record = mounts.read(it, headers, ("path", "library.storage.root"), ("path",))
+        it = record.body
         return ClaimedItem(
+            named=record.named,
+            fault=_fault(record),
+            opened=record.opened,
             id=it["id"],
             type=it["type"],
             title=it.get("title") or "",
@@ -404,7 +429,7 @@ class KatalogClient:
             resp = self._request(
                 "POST",
                 f"/api/analyze/items/{item_id}/steps/skip",
-                json={"steps": steps, "reason": reason or ""},
+                json={"steps": steps, "reason": mounts.as_names(reason or "")},
             )
             if resp.status_code >= 400:
                 log.warning(
@@ -441,7 +466,7 @@ class KatalogClient:
         (None from a catalog that keeps no reads)."""
         body: dict[str, Any] = {"chapters": chapters}
         if read is not None:
-            body["read"] = read
+            body["read"] = _as_named(read, "path", "error", "note")
         if token:
             body["token"] = token
         resp = self._request("PUT", f"/api/chapters/items/{item_id}", json=body)
@@ -482,7 +507,7 @@ class KatalogClient:
         "error"): the catalog leaves its chapters as they are and counts the
         failure. Best-effort: False when the catalog did not take it (one
         older than migration 055 keeps no reads)."""
-        body: dict[str, Any] = {"read": read}
+        body: dict[str, Any] = {"read": _as_named(read, "path", "error", "note")}
         if token:
             body["token"] = token
         try:
@@ -535,7 +560,7 @@ class KatalogClient:
                 log.warning("chapters.claim_failed", status=resp.status_code, body=resp.text[:300])
             return None
         try:
-            return resp.json()
+            return _jobs_placed(resp.json(), resp.headers)
         except ValueError:
             return None
 
@@ -660,7 +685,7 @@ class KatalogClient:
             return None
         if not isinstance(body, dict):
             return None
-        return _captions_claim(body)
+        return _captions_claim(body, resp.headers)
 
     def put_captions(self, job: CaptionsJob, original: CaptionsRead) -> bool:
         """Report what the read of a handed-out original found, or why it
@@ -692,6 +717,7 @@ class KatalogClient:
     def _put_captions(
         self, job: CaptionsJob, body: dict[str, Any], timeout: float | None = None
     ) -> int | None:
+        body = _as_named(body, "error", "reason", "scanError")
         try:
             # never a NaN or an Infinity on the wire
             content = json.dumps(body, allow_nan=False)
@@ -737,6 +763,7 @@ class KatalogClient:
         analyzer's picture.Measurement.report(), or {"released": true} for a
         claim given back unmeasured; with the claim's token when it is the
         backfill's). Best-effort: False when the catalog did not take it."""
+        body = _as_named(body, "path", "error", "reason")
         try:
             resp = self._request("PUT", f"/api/picture/{kind}/{item_id}", json=body)
         except Exception as e:
@@ -770,7 +797,7 @@ class KatalogClient:
                 log.warning("picture.claim_failed", status=resp.status_code, body=resp.text[:300])
             return None
         try:
-            return resp.json()
+            return _jobs_placed(resp.json(), resp.headers)
         except ValueError:
             return None
 
@@ -787,7 +814,7 @@ class KatalogClient:
         if resp.status_code == 404:
             return None
         resp.raise_for_status()
-        return self._item_from_json(resp.json())
+        return self._item_from_json(resp.json(), resp.headers)
 
     def siblings(self, item_id: str, limit: int = 5) -> list[ClaimedItem]:
         """Return up to N sibling episodes of the same series + season,
@@ -803,7 +830,7 @@ class KatalogClient:
             return []
         resp.raise_for_status()
         items = resp.json().get("items", [])
-        return [self._item_from_json(it) for it in items]
+        return [self._item_from_json(it, resp.headers) for it in items]
 
     def upsert_step(
         self,
@@ -824,9 +851,9 @@ class KatalogClient:
         """
         body: dict[str, Any] = {"status": status}
         if error is not None:
-            body["error"] = error[:500]
+            body["error"] = mounts.as_names(error)[:500]
         if details is not None:
-            body["details"] = details
+            body["details"] = mounts.as_names(details)
         try:
             resp = self._request(
                 "PUT",
@@ -855,7 +882,7 @@ class KatalogClient:
         the step stays in progress, and the catalog's reaper retries it."""
         body = {"status": "done"}
         if details is not None:
-            body["details"] = details
+            body["details"] = mounts.as_names(details)
         try:
             resp = self._ask("PUT", f"/api/analyze/items/{item_id}/steps/{step}", json=body)
         except httpx.HTTPStatusError as e:  # a server error waited with no longer
@@ -881,7 +908,7 @@ class KatalogClient:
         """Report failed a step whose segments are not stored. The commit waits
         for this one (_record), unlike upsert_step."""
         self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
-                     {"status": "failed", "error": _sendable(error)[:500]})
+                     {"status": "failed", "error": mounts.as_names(_sendable(error))[:500]})
 
     def fail(self, item_id: str, reason: str, unstored: tuple[str, ...] = ()) -> bool:
         """Report an item failed, naming in `unstored` the steps whose segments
@@ -889,7 +916,7 @@ class KatalogClient:
         The commit waits for this one (_record). False when steps were named
         and the answer does not list those it failed: an older catalog
         answered, which skipped them."""
-        body: dict[str, Any] = {"reason": _sendable(reason)}
+        body: dict[str, Any] = {"reason": mounts.as_names(_sendable(reason))}
         if unstored:
             body["unstoredSteps"] = list(unstored)
         resp = self._record(item_id, "POST", f"/api/analyze/items/{item_id}/fail", body)
@@ -952,6 +979,46 @@ def _sendable(text: str) -> str:
     no lone surrogate (no UTF-8). A report it could never take would be waited
     for without end."""
     return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def unusable(answer: str) -> str:
+    """Why a name that is no file's here fails what was to be done with it, in words; no
+    name, no path."""
+    if answer == names.MALFORMED:
+        return "worker record: a name in it is not a file's name (malformed)"
+    return "worker record: a name in it leads out of the volumes this analyzer reads (outside)"
+
+
+def _fault(record: mounts.Record) -> tuple[str, str] | None:
+    """Why a name of a record can't be used here, as plain data: it goes into a pass's
+    own process with the record (apart.py)."""
+    return None if record.fault is None else (record.fault.answer, record.fault.volume)
+
+
+def _jobs_placed(body: Any, headers: httpx.Headers) -> Any:
+    """A claim's answer with every job's file a path of this container. A job of an answer
+    with names also says "named", "fault" and "opened" (ClaimedItem)."""
+    if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+        return body
+    jobs = []
+    for job in body["items"]:
+        record = mounts.read(job, headers, ("path",), ("path",))
+        if record.named and isinstance(record.body, dict):
+            job = {**record.body, "named": True, "fault": _fault(record),
+                   "opened": record.opened}
+        jobs.append(job)
+    return {**body, "items": jobs}
+
+
+def _as_named(body: Any, *fields: str) -> Any:
+    """`body` with the paths that its `fields` speak of written as names, at any depth, where
+    the record they are of had names (mounts.as_names)."""
+    if isinstance(body, dict):
+        return {k: mounts.as_names(v) if k in fields and isinstance(v, str)
+                else _as_named(v, *fields) for k, v in body.items()}
+    if isinstance(body, list | tuple):
+        return [_as_named(v, *fields) for v in body]
+    return body
 
 
 def _taken(status: int | None) -> bool:
@@ -1029,9 +1096,12 @@ def _caption_window(w: Any) -> dict[str, Any]:
             **whole}  # fmt: skip
 
 
-def _captions_claim(body: dict[str, Any]) -> CaptionsClaim:
+def _captions_claim(
+    body: dict[str, Any], headers: httpx.Headers | None = None
+) -> CaptionsClaim:
     """The CaptionsClaim of a captions claim's answer: the originals with a
-    sourceId and a path, the rest counted and logged."""
+    sourceId and a path, the rest counted and logged. headers are the
+    answer's: they alone say whether it holds names."""
     jobs: list[CaptionsJob] = []
     malformed = 0
     for it in body.get("items") or []:
@@ -1043,6 +1113,8 @@ def _captions_claim(body: dict[str, Any]) -> CaptionsClaim:
             continue
         # as the claim names it: the read reads the plan's count, and a claim
         # that names another is one it can't serve (it fails, said so)
+        record = mounts.read(it, headers, ("path",), ("path",))
+        it = record.body
         packets = it.get("packets")
         ms = it.get("durationMs")
         duration_ms = ms if type(ms) in (int, float) and math.isfinite(ms) and ms > 0 else None
@@ -1055,6 +1127,9 @@ def _captions_claim(body: dict[str, Any]) -> CaptionsClaim:
                 packets=packets,
                 duration_ms=duration_ms,
                 scan=it.get("scan") is True,
+                named=record.named,
+                fault=_fault(record),
+                opened=record.opened,
             )
         )
     retry: float | None

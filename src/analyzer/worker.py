@@ -36,8 +36,16 @@ import httpx
 import structlog
 from confluent_kafka import Consumer, Producer
 
-from . import apart, kafka, media, storage
-from .katalog import ClaimedItem, KatalogClient, NotRecorded, ServerError, Unavailable, Waits
+from . import apart, kafka, media, mounts, names, storage
+from .katalog import (
+    ClaimedItem,
+    KatalogClient,
+    NotRecorded,
+    ServerError,
+    Unavailable,
+    Waits,
+    unusable,
+)
 from .pipelines import (
     blackframe,
     chapters,
@@ -219,6 +227,9 @@ def analyze_one(
     where a detector says the disk failed its read; not patient (it did so
     again and again while the disk is there), that detector's step fails."""
     media.require(item.path)
+    # a record with names: what the disk says of them, before anything is read
+    if (fault := _name_fault(item)) is not None:
+        raise NameRefused(*fault)
     if not os.path.exists(item.path):
         media.require(item.path)  # gone between the two looks, or the file
         log.warning("analyze.missing_file", item_id=item.id, path=item.path)
@@ -347,6 +358,8 @@ def analyze_one(
         except Exception as e:
             siblings_error = str(e)[:200]
             log.warning("chromaprint.siblings_failed", item_id=item.id, error=siblings_error)
+        # a sibling whose name can't be opened here is left out too
+        siblings = _openable(item, siblings)
         # Of several storages, a sibling whose storage is not there is left out
         # (apart.py). Where what is left can't agree on anything, that the
         # pass found nothing would be no answer.
@@ -985,7 +998,7 @@ def _work(
         if item is None:
             log.warning("consumer.item_missing", item_id=item_id)
             return _nothing_left
-        if item.storage is not None:
+        if item.storage is not None and item.fault is None:
             try:
                 of = storage.parse(item.storage)
             except ValueError as e:
@@ -1008,6 +1021,8 @@ def _work(
         if finished or (not retry and not again and _already_analyzed(steps)):
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
+            if item.fault is not None:
+                return _unplaced(client, item.id, *item.fault)
             try:
                 if of is None:
                     result = _process_item(item, client, retry=retry, patient=patient,
@@ -1027,6 +1042,8 @@ def _work(
         return _nothing_left
     except apart.Away:
         return _wait_for_storage(client, item_id)
+    except NameRefused as e:
+        return _unplaced(client, item_id, e.answer, e.volume)
     except Exception as e:
         # Unrecoverable per-item error: mark failed and commit so we don't
         # spin on a poison item. The katalog step rows already carry the
@@ -1045,7 +1062,7 @@ def _work(
         # The picture area, once the transcoder has its event: the picture
         # worker measures it on its own thread. A retry runs only the
         # passes that failed.
-        if not retry and pictures is not None:
+        if not retry and pictures is not None and item.fault is None:
             try:
                 pictures(item)
             except Exception as e:  # never fails the item
@@ -1178,7 +1195,8 @@ def _failed(
 
     def report(_producer: Producer) -> Callable[[], None]:
         try:
-            taken = client.fail(item_id, reason[:500], unstored.steps if unstored else ())
+            taken = client.fail(item_id, mounts.as_names(reason)[:500],
+                                unstored.steps if unstored else ())
         except Unavailable:
             raise
         except Exception as e:
@@ -1193,19 +1211,71 @@ def _failed(
     return report
 
 
-def _wait_for_storage(client: KatalogClient, item_id: str) -> Owed:
+def _wait_for_storage(
+    client: KatalogClient, item_id: str, waits: str = storage.WAITS_AWAY
+) -> Owed:
     """What a title whose storage is away leaves to do: each unfinished step
-    of the analyzer's says that it waits, and no event goes on: the catalog
-    sends the title again. Raises Unavailable until it has taken that."""
+    of the analyzer's says that it waits (`waits`: what for), and no event goes
+    on: the catalog sends the title again. Raises Unavailable until it has
+    taken that."""
 
     def report(_producer: Producer) -> Callable[[], None]:
         steps = client.get_steps(item_id)
         for step in _unfinished(steps):
             if steps.get(step) != "failed":
-                client.mark_step_waiting(item_id, step, storage.WAITS_AWAY)
+                client.mark_step_waiting(item_id, step, waits)
         return _nothing
 
     return report
+
+
+class NameRefused(Exception):
+    """A name of the title's record can't be opened here: the answer of the
+    naming rule, and the volume where it names one."""
+
+    def __init__(self, answer: str, volume: str = "") -> None:
+        super().__init__(answer, volume)
+        self.answer, self.volume = answer, volume
+
+
+def _name_fault(item: ClaimedItem) -> tuple[str, str] | None:
+    """Why a file a record names can't be opened here, as (answer, volume):
+    what reading its names found, else what the disk says of them
+    (mounts.check, which waits as long as the storage does)."""
+    if item.fault is not None:
+        return item.fault
+    found = mounts.check(item.opened)
+    return None if found is None else (found.answer, found.volume)
+
+
+def _openable(item: ClaimedItem, siblings: list[ClaimedItem]) -> list[ClaimedItem]:
+    """The siblings to compare with. One on a volume this analyzer has not got,
+    or on a storage that is away, is marked so, as one of another storage is;
+    one whose name is no file's here is left out."""
+    kept = []
+    for sibling in siblings:
+        fault = None if sibling.away else _name_fault(sibling)
+        if fault is not None:
+            if fault[0] not in (names.NOT_MOUNTED, names.STORAGE_AWAY):
+                log.warning("chromaprint.sibling_left_out", item_id=item.id,
+                            sibling_id=sibling.id, reason=fault[0])
+                continue
+            sibling.away = True
+        kept.append(sibling)
+    return kept
+
+
+def _unplaced(client: KatalogClient, item_id: str, answer: str, volume: str) -> Owed:
+    """What a title whose record names a file that can't be opened here leaves
+    to do: a volume this analyzer has not got, or a storage that is away, is
+    waited for (no failure, no attempt); a name that is none fails the title
+    with the reason. Nothing is touched."""
+    log.warning("consumer.name_refused", item_id=item_id, reason=answer, volume=volume or None)
+    if answer == names.NOT_MOUNTED:
+        return _wait_for_storage(client, item_id, f"not-mounted:{volume}")
+    if answer == names.STORAGE_AWAY:
+        return _wait_for_storage(client, item_id)
+    return _failed(client, item_id, unusable(answer))
 
 
 def _nothing() -> None:

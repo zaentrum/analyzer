@@ -36,13 +36,13 @@ from typing import Any
 
 import structlog
 
-from . import media
+from . import media, mounts
 
 log = structlog.get_logger("analyzer.packager")
 
 # Where katalog-stream looks for packaged items. Must match the
 # mountPath in k8s/{analyzer,stream}-deployment.yaml.
-PACKAGES_ROOT = Path("/var/lib/katalog/packages")
+PACKAGES_ROOT = Path(mounts.media_place()) / "packages"
 
 # Per-category sharding under PACKAGES_ROOT keeps any single directory
 # under ~50 entries even at tens of thousands of items per category —

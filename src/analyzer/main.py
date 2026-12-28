@@ -31,9 +31,9 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from . import captions_backfill, chapter_backfill, media, pictures
+from . import captions_backfill, chapter_backfill, media, mounts, names, pictures
 from .config import Config
-from .katalog import KatalogClient, Waits
+from .katalog import KatalogClient, Waits, unusable
 from .packager import finished_package, package_item, package_status
 from .worker import run_event_consumer
 
@@ -44,6 +44,7 @@ def _configure_logging() -> None:
         processors=[
             structlog.processors.add_log_level,
             structlog.processors.TimeStamper(fmt="iso"),
+            mounts.log_names,   # a name where the record had a name
             structlog.processors.JSONRenderer(),
         ],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
@@ -53,6 +54,11 @@ def _configure_logging() -> None:
 def main() -> int:
     _configure_logging()
     log = structlog.get_logger("analyzer.main")
+    try:
+        mounts.table()      # MEDIA_VOLUMES, refused as a whole or not at all
+    except ValueError as e:
+        log.error("analyzer.mount_table_refused", error=str(e))
+        return 1
     cfg = Config.from_env()
     log.info(
         "analyzer.start",
@@ -185,7 +191,9 @@ def main() -> int:
     # pipelines. The FastAPI POST endpoint just enqueues; the worker
     # picks up and runs to completion. Items already on the queue are
     # deduplicated by item_id.
-    pkg_queue: queue.Queue[tuple[str, str, str | None]] = queue.Queue()
+    # (item id, its file, its type, whether its record named the file, the names to ask
+    # the disk about)
+    pkg_queue: queue.Queue[tuple[str, str, str | None, bool, tuple[str, ...]]] = queue.Queue()
     pkg_enqueued: set[str] = set()
     pkg_lock = threading.Lock()
 
@@ -194,12 +202,17 @@ def main() -> int:
         failed_reads = media.Moments()
         while not stop.is_set():
             try:
-                item_id, src, item_type = pkg_queue.get(timeout=1.0)
+                item_id, src, item_type, named, opened = pkg_queue.get(timeout=1.0)
             except queue.Empty:
                 continue
+            mounts.speaking(named)
             try:
                 # stopping ends the wait: nothing is written of it then
                 while media.wait_for(src, stop):
+                    if (fault := mounts.check(opened)) is not None:
+                        plog.warning("packager.name_refused", item_id=item_id,
+                                     reason=fault.answer)
+                        break
                     plog.info("packager.dequeue", item_id=item_id, source=src, type=item_type)
                     try:
                         package_item(item_id, src, item_type=item_type)
@@ -257,6 +270,13 @@ def main() -> int:
                 from None
         if item is None:
             raise HTTPException(status_code=404, detail="item not found or has no primary asset")
+        if item.fault is not None:
+            answer = item.fault[0]
+            if answer in (names.NOT_MOUNTED, names.STORAGE_AWAY):
+                raise HTTPException(
+                    status_code=503, detail="its file is not on a volume this analyzer can read"
+                )
+            raise HTTPException(status_code=409, detail=unusable(answer))
         if item.storage is not None:
             # This packaging writes into the package store whatever storage the
             # title is on, and nothing watches it: the pipeline packages such a
@@ -269,17 +289,19 @@ def main() -> int:
         if held is not None:
             raise HTTPException(
                 status_code=409,
-                detail=f"a finished package is there, not packaged over: {held}",
+                detail=mounts.as_names(
+                    f"a finished package is there, not packaged over: {held}"
+                ),
             )
         with pkg_lock:
             if item_id in pkg_enqueued:
                 return {"state": "queued", "item_id": item_id, "alreadyEnqueued": True}
             pkg_enqueued.add(item_id)
-        pkg_queue.put((item_id, item.path, item.type))
+        pkg_queue.put((item_id, item.path, item.type, item.named, item.opened))
         return {
             "state": "queued",
             "item_id": item_id,
-            "source": item.path,
+            "source": mounts.as_names(item.path),
             "type": item.type,
             "queueDepth": pkg_queue.qsize(),
         }

@@ -36,7 +36,7 @@ from typing import Any
 import httpx
 import structlog
 
-from . import media, storage
+from . import media, mounts, storage
 from .katalog import NoToken, NotRecorded, ServerError, Unavailable
 
 log = structlog.get_logger(__name__)
@@ -68,6 +68,10 @@ class _WasAway(BaseException):
 def _packed(error: Exception) -> tuple:
     """An error as the pipe carries it, to be raised again on the other side."""
     kind = type(error).__name__
+    from . import worker
+
+    if isinstance(error, worker.NameRefused):
+        return ("name", error.answer, error.volume)
     if isinstance(error, media.NotReady):
         return ("not-ready", kind, error.root, error.reason)
     if isinstance(error, media.ReadFailed):
@@ -88,6 +92,8 @@ def _raised(packed: tuple) -> Exception:
     from . import worker
 
     kind = packed[0]
+    if kind == "name":
+        return worker.NameRefused(packed[1], packed[2])
     if kind == "not-ready":
         types = {"_NoPictureYet": worker._NoPictureYet}
         return types.get(packed[1], media.NotReady)(packed[2], packed[3])
@@ -164,6 +170,7 @@ def _child(pipe: Any, of: storage.Storage, item: Any, how: dict[str, Any], tmp: 
         from .main import _configure_logging
 
         _configure_logging()
+    mounts.speaking(item.named)     # its logs write names where the record had them
     pipe.send(("end", _run_here(pipe, item, how)))
 
 
@@ -292,7 +299,8 @@ def _placed(watch: _Watch, siblings: list) -> list:
     away. A file that is there with no mark above it is compared: the first
     storage has folders beside its top."""
     for sibling in siblings:
-        if watch.of.holds(sibling.path):
+        # a name that could not be made a path is walked nowhere (worker._openable)
+        if sibling.fault is not None or watch.of.holds(sibling.path):
             continue
         try:
             sibling.on = storage.find(sibling.path, watch.of.platform)

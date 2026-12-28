@@ -52,8 +52,8 @@ import time
 
 import structlog
 
-from . import media
-from .katalog import CaptionsJob, ClaimTimedOut, KatalogClient
+from . import media, mounts, names
+from .katalog import CaptionsJob, ClaimTimedOut, KatalogClient, unusable
 from .pipelines import captions, scan
 
 log = structlog.get_logger(__name__)
@@ -130,6 +130,7 @@ class CaptionsBackfill:
         self.hold: _Hold | None = None  # the claim with a scan in hand
         self._blocked: str | None = None  # the root an original was given back for
         self._failed_reads = media.Moments()
+        self._waited = False  # an original of this claim was given back unopened
 
     def refusal(self) -> str | None:
         """Why this backfill does not start: its ffprobe is not the 7.1
@@ -185,11 +186,13 @@ class CaptionsBackfill:
             wait = claim.retry_after_s or WAIT_MAX_S
             log.info("captions.backfill_idle", why=claim.idle, wait_s=round(wait))
             return min(max(wait, WAIT_MIN_S), WAIT_MAX_S)
+        self._waited = False
         for job in claim.jobs:
             self.read_job(job, claim.deadline)
         # never a claim straight after a claim: an original the catalog hands
-        # out again at once costs a second at least
-        return CLAIM_GAP_S
+        # out again at once costs a second at least (longer where it was given
+        # back because this analyzer can't open it)
+        return media.LOOK_EVERY_S if self._waited else CLAIM_GAP_S
 
     def read_job(self, job: CaptionsJob, deadline: float | None) -> None:
         """Read one original the catalog handed out (again, where it read it
@@ -197,6 +200,13 @@ class CaptionsBackfill:
         claim's token; give it back unread when its deadline is too near, or
         cuts the read short, or the worker stops, and when the read can't
         name its ffprobe."""
+        fault = job.fault
+        if fault is None and job.opened and media.there(job.path):
+            found = mounts.check(job.opened)
+            fault = None if found is None else (found.answer, found.volume)
+        if fault is not None:
+            self._unplaced(job, fault)
+            return
         if not media.there(job.path):
             self._give_back(job)
             return
@@ -212,6 +222,21 @@ class CaptionsBackfill:
                 self.hold = None
         else:
             self._read_job(job, deadline)
+
+    def _unplaced(self, job: CaptionsJob, fault: tuple[str, str]) -> None:
+        """An original that can't be opened here: given back where this
+        analyzer has not got its volume or the storage is away, reported
+        failed with the reason where its name is none."""
+        answer, volume = fault
+        log.warning("captions.backfill_name_refused", source_id=job.source_id, reason=answer,
+                    volume=volume or None)  # fmt: skip
+        probe = captions.probe(self.ffprobe).name
+        if answer in (names.NOT_MOUNTED, names.STORAGE_AWAY) or not probe:
+            self._waited = True
+            self._release(job, AWAY, f"its file can't be opened here ({answer})")
+            return
+        self.client.report_captions(job, captions.CaptionsRead(
+            path=job.path, ok=False, probe=probe, unreadable=True, error=unusable(answer)))
 
     def _read_job(self, job: CaptionsJob, deadline: float | None) -> None:
         kept = self.refused.get(job.source_id)

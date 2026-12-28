@@ -1260,6 +1260,32 @@ A message is committed once its work is in: the segments written and
 Step and chapter writes made during the analysis are not repeated: a step
 the catalog missed stays `in_progress` there until its reaper retries it.
 
+## File names
+
+Every request to the catalog carries `Zaentrum-File-Names: 1`. An answer with
+the same header names each file by volume and path, `<volume>:/<path>`; one
+without it holds full paths, used as they are. Each answer's header decides.
+
+`MEDIA_VOLUMES` is where this analyzer has the volumes mounted:
+`media=/var/lib/katalog,fast=/var/lib/katalog-volumes/fast`. Without it,
+`media` is `/var/lib/katalog` and every other volume is
+`/var/lib/katalog-volumes/<name>`. A table that is refused stops the start.
+`MEDIA_ROOTS` keeps its meaning: the folders whose absence is waited for.
+
+- `path` of an item, a sibling and a claimed title, and
+  `library.storage.root`, become paths of this analyzer where the answer is
+  read.
+- Reports and log lines carry names where the record had names.
+- A volume this analyzer has not got: the steps are `pending` with
+  `waits_for=not-mounted:<name>`, no attempt is counted, and a claimed title
+  is given back. A volume whose folder is away: `waits_for=storage-away`. A
+  name that is no file's, or one that leads out of the volumes: the title, or
+  the claimed read, fails with the reason. A sibling that cannot be opened is
+  not compared.
+
+The rule is [zaentrum/schemas](https://github.com/zaentrum/schemas)'s
+`files/v1`; `names.py` is a copy of its reference implementation.
+
 ## The originals' disk
 
 `MEDIA_ROOTS` names where the originals are: absolute paths, separated by

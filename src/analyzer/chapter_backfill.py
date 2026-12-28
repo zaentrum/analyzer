@@ -32,8 +32,8 @@ from typing import Any
 
 import structlog
 
-from . import media
-from .katalog import ClaimTimedOut, KatalogClient
+from . import media, mounts, names
+from .katalog import ClaimTimedOut, KatalogClient, unusable
 from .pipelines import chapters
 
 log = structlog.get_logger(__name__)
@@ -64,6 +64,7 @@ class ChapterBackfill:
         self._blocked: str | None = None  # the root a title was given back for
         self._failed_reads = media.Moments()
         self._refused = media.Moments()  # the reports of a refused read (_bound)
+        self._waited = False  # a title of this claim was given back unopened
 
     def run(self) -> None:
         """Ask, read and report until stop is set."""
@@ -105,11 +106,13 @@ class ChapterBackfill:
             log.info("chapters.backfill_idle", why=claim.get("idle"), wait_s=round(wait))
             return min(max(wait, WAIT_MIN_S), WAIT_MAX_S)
         deadline = _time(claim.get("deadline"))
+        self._waited = False
         for job in jobs:
             self.read_job(job, deadline)
         # never a claim straight after a claim: a title the catalog hands out
-        # again at once costs a second at least
-        return CLAIM_GAP_S
+        # again at once costs a second at least (longer where it was given back
+        # because this analyzer can't open it)
+        return media.LOOK_EVERY_S if self._waited else CLAIM_GAP_S
 
     def read_job(self, job: dict[str, Any], deadline: float | None) -> None:
         """Read one title the catalog handed out and report it with its
@@ -131,6 +134,13 @@ class ChapterBackfill:
                 limit, cut = left, True
         if self.stop.is_set():
             self._release(item_id, token, "the worker stops")
+            return
+        fault = job.get("fault")
+        if fault is None and job.get("opened") and media.there(path):
+            found = mounts.check(job["opened"])
+            fault = None if found is None else (found.answer, found.volume)
+        if fault is not None:
+            self._unplaced(item_id, path, token, str(job.get("sourceId") or "") or None, fault)
             return
         if not media.there(path):
             self._give_back(item_id, token, path)
@@ -167,6 +177,25 @@ class ChapterBackfill:
             chapters=len(r.chapters),
             seconds=round(r.seconds, 2),
         )
+
+    def _unplaced(
+        self, item_id: str, path: str, token: str, source: str | None, fault: tuple[str, str]
+    ) -> None:
+        """A claimed title whose file can't be opened here: given back unread
+        where this analyzer has not got its volume or the storage is away,
+        reported failed with the reason where its name is none."""
+        answer, volume = fault
+        log.warning("chapters.backfill_name_refused", item_id=item_id, reason=answer,
+                    volume=volume or None)
+        if answer in (names.NOT_MOUNTED, names.STORAGE_AWAY):
+            self._waited = True
+            self._release(item_id, token, f"its file can't be opened here ({answer})")
+            return
+        r = chapters.ChapterRead(path=path, ok=False, error=unusable(answer))
+        try:
+            self.client.report_chapters_failed(item_id, r.report(source), token=token)
+        except Exception as e:  # its lease ends, and the catalog hands it out again
+            log.warning("chapters.backfill_report_failed", item_id=item_id, error=str(e)[:300])
 
     def _bound(self, item_id: str, path: str, r: chapters.ChapterRead) -> None:
         """A read refused because the storage was said to have failed it is

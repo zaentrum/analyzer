@@ -46,8 +46,8 @@ from typing import Any
 
 import structlog
 
-from . import media
-from .katalog import ClaimedItem, KatalogClient
+from . import media, mounts, names
+from .katalog import ClaimedItem, KatalogClient, unusable
 from .pipelines import picture
 
 log = structlog.get_logger(__name__)
@@ -74,6 +74,9 @@ class PassTitle:
     item_id: str
     path: str
     duration_ms: int | None
+    # whether its record named the file, and the names to ask the disk about
+    named: bool = False
+    opened: tuple[str, ...] = ()
 
 
 class PictureWorker:
@@ -98,6 +101,7 @@ class PictureWorker:
         self._away: list[PassTitle] = []
         self._blocked: str | None = None
         self._failed_reads = media.Moments()
+        self._waited = False    # a title of this claim was given back unopened
 
     def submit(self, item: ClaimedItem) -> bool:
         """Hand over a title of the analyze pass, at once: False when it is
@@ -106,7 +110,8 @@ class PictureWorker:
         if not self.passes or item.type not in ("movie", "episode"):
             return False
         try:
-            self._queue.put_nowait(PassTitle(item.id, item.path, item.duration_ms))
+            self._queue.put_nowait(PassTitle(item.id, item.path, item.duration_ms,
+                                             item.named, item.opened))
         except queue.Full:
             log.warning("picture.queue_full", item_id=item.id, waiting=QUEUE_MAX)
             return False
@@ -169,6 +174,7 @@ class PictureWorker:
     def measure_pass(self, title: PassTitle) -> None:
         """Measure a title of the analyze pass and report it, unless the
         catalog has an area of what it plays now of this method."""
+        mounts.speaking(title.named)
         have = self.client.picture_area("items", title.item_id)
         if (
             have
@@ -180,6 +186,10 @@ class PictureWorker:
             return
         if not media.there(title.path):
             self._wait_for_disk(title)
+            return
+        if (fault := mounts.check(title.opened)) is not None:
+            # nothing opened or said; the backfill hands it out later
+            log.warning("picture.name_refused", item_id=title.item_id, reason=fault.answer)
             return
         m = picture.measure(
             title.path,
@@ -215,9 +225,12 @@ class PictureWorker:
             log.info("backfill.idle", why=claim.get("idle"), wait_s=round(wait))
             return min(max(wait, WAIT_MIN_S), WAIT_MAX_S)
         deadline = _time(claim.get("deadline"))
+        self._waited = False
         for job in jobs:
             self.measure_job(job, deadline)
-        return 0.0
+        # a title given back because this analyzer can't open it would be
+        # handed out again at once
+        return media.LOOK_EVERY_S if self._waited else 0.0
 
     def measure_job(self, job: dict[str, Any], deadline: float | None) -> None:
         """Measure one title the catalog handed out and report it with its
@@ -228,6 +241,13 @@ class PictureWorker:
         token = str(job.get("token") or "")
         if not item_id or not path:
             log.warning("backfill.malformed", job=str(job)[:300])
+            return
+        fault = job.get("fault")
+        if fault is None and job.get("opened") and media.there(path):
+            found = mounts.check(job["opened"])
+            fault = None if found is None else (found.answer, found.volume)
+        if fault is not None:
+            self._unplaced(kind, item_id, path, token, fault)
             return
         m = None
         lost = not media.there(path)
@@ -255,6 +275,25 @@ class PictureWorker:
             log.info("backfill.released", item_id=item_id, kind=kind)
             return
         body = m.report()
+        body["token"] = token
+        self.client.put_picture_area(kind, item_id, body)
+
+    def _unplaced(
+        self, kind: str, item_id: str, path: str, token: str, fault: tuple[str, str]
+    ) -> None:
+        """A claimed title whose file can't be opened here: given back where
+        this analyzer has not got its volume or the storage is away, reported
+        with the reason where its name is none. Nothing is opened."""
+        answer, volume = fault
+        log.warning("backfill.name_refused", item_id=item_id, kind=kind, reason=answer,
+                    volume=volume or None)
+        if answer in (names.NOT_MOUNTED, names.STORAGE_AWAY):
+            self._waited = True
+            self.client.put_picture_area(
+                kind, item_id, {"released": True, "path": path, "token": token}
+            )
+            return
+        body = picture.Measurement(path=path, error=unusable(answer)).report()
         body["token"] = token
         self.client.put_picture_area(kind, item_id, body)
 
