@@ -360,7 +360,7 @@ def test_a_storage_that_goes_under_a_pass_ends_it(
             (share.root / storage.MARK).unlink()
         else:
             hang(share.root)
-        time.sleep(600)                          # a call that does not return
+        time.sleep(30)          # a call that does not return: longer than any wait here
 
     seen.during.append(goes)
     began = time.monotonic()
@@ -595,7 +595,7 @@ def test_a_pass_that_does_not_end_stays_on_the_books(
 
     def goes() -> None:
         (share.root / storage.MARK).unlink()
-        time.sleep(600)
+        time.sleep(30)
 
     real = apart._group_left
     monkeypatch.setattr(apart, "KILL_SECONDS", 0.2)
@@ -726,7 +726,7 @@ def test_a_sibling_s_storage_is_watched_as_the_title_s(
             (root / storage.MARK).unlink()
         else:
             hang(root)
-        time.sleep(600)
+        time.sleep(30)
 
     seen.during.append(goes)
     began = time.monotonic()
