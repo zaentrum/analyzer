@@ -104,25 +104,24 @@ def _judged(of: Storage, doc: Any, why: str | None) -> str | None:
 
 
 def find(path: str, platform: str) -> Storage | None:
-    """The storage of `platform` whose mark lies above the file at `path`; None
-    where no mark does, or one on the way does not answer within
-    MARK_SECONDS."""
+    """The storage of `platform` whose mark lies above the file at `path`, the
+    nearest one; None where no mark does. Raises TimeoutError where one on the
+    way does not answer within MARK_SECONDS. Looked for from the top down: a
+    storage that does not answer hangs at its own root, where one read is out
+    for all its files."""
     deadline = time.monotonic() + MARK_SECONDS
-    for top in Path(os.path.normpath(path)).parents:
+    found = None
+    for top in reversed(Path(os.path.normpath(path)).parents):
         asked, own = _asked(str(top))
-        if not own and time.monotonic() - asked.began >= MARK_SECONDS:
-            return None
-        if not asked.done.wait(max(0.0, deadline - time.monotonic())):
-            return None
-        if asked.why == "":
-            continue                             # no mark here: higher up
+        if (not own and time.monotonic() - asked.began >= MARK_SECONDS) \
+                or not asked.done.wait(max(0.0, deadline - time.monotonic())):
+            raise TimeoutError(f"{NO_ANSWER}: {top}")
         doc = asked.doc
         if asked.why is None and isinstance(doc, dict) and doc.get("platform") == platform \
                 and isinstance(doc.get("storage"), str):
-            return Storage(doc["storage"], str(doc.get("name") or doc["storage"]), platform,
-                           str(top))
-        return None
-    return None
+            found = Storage(doc["storage"], str(doc.get("name") or doc["storage"]), platform,
+                            str(top))
+    return found
 
 
 def mark_fault(of: Storage) -> str | None:

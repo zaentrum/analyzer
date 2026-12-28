@@ -289,16 +289,20 @@ def before(of: storage.Storage) -> str | None:
 def _placed(watch: _Watch, siblings: list) -> list:
     """The siblings, each on another storage than the title's told which, and
     that one watched from here on; one whose storage is not there now is marked
-    away."""
+    away. A file that is there with no mark above it is compared: the first
+    storage has folders beside its top."""
     for sibling in siblings:
         if watch.of.holds(sibling.path):
             continue
-        on = storage.find(sibling.path, watch.of.platform)
-        if on is None:
+        try:
+            sibling.on = storage.find(sibling.path, watch.of.platform)
+        except TimeoutError:
             sibling.away = True
-        else:
-            sibling.on = on
-            watch.add(on)
+            continue
+        if sibling.on is not None:
+            watch.add(sibling.on)
+        elif not os.path.exists(sibling.path):  # as an empty mount point has it
+            sibling.away = True
     return siblings
 
 

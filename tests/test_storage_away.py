@@ -745,13 +745,52 @@ def test_a_file_s_storage_is_told_by_the_mark_above_it(tmp_path: Path) -> None:
     found = storage.find(str(deep), PLATFORM)
     assert (found.id, found.root) == (SECOND_ID, str(tmp_path))
     assert storage.find(str(deep), "another platform") is None
-    fifo = hang(tmp_path)
+    (tmp_path / "series").mkdir()
+    mark(tmp_path / "series")                          # one storage in another
+    assert storage.find(str(deep), PLATFORM).id == STORAGE_ID
+    (tmp_path / "other").mkdir()
+    fifos = [hang(tmp_path), hang(tmp_path / "other")]     # the whole of it hangs
+    reads = sum(t.name == "analyzer-mark" for t in threading.enumerate())
     began = time.monotonic()
-    assert storage.find(str(deep), PLATFORM) is None
+    with pytest.raises(TimeoutError):
+        storage.find(str(deep), PLATFORM)
     assert storage.MARK_SECONDS <= time.monotonic() - began < 3 * storage.MARK_SECONDS
-    began = time.monotonic()                        # the read is still out
-    assert storage.find(str(deep), PLATFORM) is None
+    began = time.monotonic()          # the one read is out for the whole storage
+    with pytest.raises(TimeoutError):
+        storage.find(str(tmp_path / "other" / "e2.mkv"), PLATFORM)
     assert time.monotonic() - began < storage.MARK_SECONDS / 2
+    assert sum(t.name == "analyzer-mark" for t in threading.enumerate()) == reads + 1
+    for fifo in fifos:
+        release(fifo)
+
+
+def test_a_sibling_beside_the_storages_tops_is_compared(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first storage has folders that no mark lies above."""
+    share = Share(tmp_path, siblings=True)
+    Seen(monkeypatch, share)
+    sibling = tmp_path / "originals" / "sibling.mkv"
+    sibling.parent.mkdir()
+    sibling.write_bytes(b"x")
+    share.sibling_paths = [str(sibling)]
+    given = compared(monkeypatch, tmp_path)
+    run(monkeypatch, share)
+    assert given() == [str(sibling)]
+    assert chromaprint_said(share) == [("done", None)]
+
+
+def test_a_sibling_on_a_storage_that_hangs_is_left_out(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    share = Share(tmp_path, siblings=True)
+    Seen(monkeypatch, share)
+    root, sibling = second(tmp_path)
+    share.sibling_paths = [sibling]
+    fifo = hang(root)
+    given = compared(monkeypatch, tmp_path)
+    broker = run(monkeypatch, share)
+    assert len(broker.produced) == 1 and given() == []
+    [(status, error)] = chromaprint_said(share)
+    assert status == "failed" and "on a storage that is not there" in error
     release(fifo)
 
 

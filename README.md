@@ -1399,7 +1399,10 @@ read every 5 seconds meanwhile: the mark decides, not the pass's pace, and a
 storage that is slow to answer is not away. Nothing a pass found is written
 unless the mark is there. An intro is looked for among the season's episodes on
 every storage, each found by the mark above its file and watched like the
-title's own. An intro found earlier stays: where it can't be found again, the
+title's own. An episode's file that is there with no mark above it (the first
+storage has folders beside its top) is compared too, its storage not watched;
+one that is not there, with no mark above it, is on a storage that is not
+there. An intro found earlier stays: where it can't be found again, the
 catalog's segments are left as they are. The backfills and the picture worker
 are not watched this way: the catalog hands them no title of a storage that is
 away.
