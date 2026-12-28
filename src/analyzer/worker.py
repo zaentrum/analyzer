@@ -483,7 +483,9 @@ def analyze_one(
                     client.upsert_step(item.id, name, step_status, details=details)
         except Exception as e:
             # (a tool that gave no result on a storage of several ends the pass)
-            if isinstance(e, storage.NoResult) or _of_the_disk(e, patient):
+            # (and so does a catalog that can't be asked how it spells a path: the
+            # message waits, as for any read before a report)
+            if isinstance(e, storage.NoResult | Unavailable) or _of_the_disk(e, patient):
                 raise
             media.require(item.path)  # the disk's failure, not the pipeline's
             log.exception("pipeline.failed", pipeline=name, item_id=item.id, error=str(e)[:300])

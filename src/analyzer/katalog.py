@@ -335,6 +335,45 @@ class KatalogClient:
                      if isinstance(it.get("library"), dict) else None),
         )
 
+    def _spelled(self, record: str, report: dict[str, Any]) -> dict[str, Any] | None:
+        """`report`, which names the file it is of ("path"), with that path as the catalog
+        spells paths now. Where the title's record held names, the catalog may have been
+        rolled back while the file was read: its settings are asked first, a question of no
+        title and with no effect, whose answer has the header every answer has. A title's
+        record asks more (with several storages, for the room of the title's running step,
+        which it holds where there is none), so it is read only where that header is
+        missing, for the catalog's own spelling of the file. None where the catalog knows
+        the title no longer, or nothing says how it spells this file. Raises Unavailable
+        while it can't be asked."""
+        path = report.get("path")
+        if not isinstance(path, str) or not path or not mounts.holds_names():
+            return report
+        name = mounts.as_names(path)          # before an answer says how to speak
+        try:
+            settings = self._ask("GET", "/api/settings")
+            if settings.status_code != 404:   # a catalog without settings says no names
+                if not settings.is_success:
+                    raise Unavailable(f"http {settings.status_code}")
+                if mounts.read({}, settings.headers, ()).named:
+                    return report             # _as_named writes its name
+            resp = self._ask("GET", record)
+            if resp.status_code == 404:
+                return None
+            resp.raise_for_status()
+            now = resp.json()
+            named = mounts.read(now, resp.headers, ("path",)).named
+            theirs = now.get("path")
+        except (Waits, ValueError, AttributeError) as e:
+            raise Unavailable(type(e).__name__) from e
+        if named:
+            return report                     # _as_named writes its name
+        relative = name.partition(":")[2]
+        if relative and isinstance(theirs, str) and theirs.startswith("/") \
+                and theirs.endswith(relative):
+            return {**report, "path": theirs}
+        # Another file than the record's: this container's own full path, where it has one.
+        return report if path.startswith("/") else None
+
     # ---------------------------------------------------------- uploads
     def upload_segments(self, item_id: str, segments: list[dict[str, Any]]) -> None:
         resp = self._ask(
@@ -466,7 +505,10 @@ class KatalogClient:
         (None from a catalog that keeps no reads)."""
         body: dict[str, Any] = {"chapters": chapters}
         if read is not None:
-            body["read"] = _as_named(read, "path", "error", "note")
+            spelled = self._spelled(f"/api/analyze/items/{item_id}", read)
+            if spelled is None:
+                return None
+            body["read"] = _as_named(spelled, "path", "error", "note")
         if token:
             body["token"] = token
         resp = self._request("PUT", f"/api/chapters/items/{item_id}", json=body)
@@ -507,10 +549,13 @@ class KatalogClient:
         "error"): the catalog leaves its chapters as they are and counts the
         failure. Best-effort: False when the catalog did not take it (one
         older than migration 055 keeps no reads)."""
-        body: dict[str, Any] = {"read": _as_named(read, "path", "error", "note")}
-        if token:
-            body["token"] = token
         try:
+            spelled = self._spelled(f"/api/analyze/items/{item_id}", read)
+            if spelled is None:
+                return False
+            body: dict[str, Any] = {"read": _as_named(spelled, "path", "error", "note")}
+            if token:
+                body["token"] = token
             resp = self._request("PUT", f"/api/chapters/items/{item_id}", json=body)
         except Exception as e:
             log.warning("chapters.report_exception", item_id=item_id, error=str(e)[:200])
@@ -763,8 +808,14 @@ class KatalogClient:
         analyzer's picture.Measurement.report(), or {"released": true} for a
         claim given back unmeasured; with the claim's token when it is the
         backfill's). Best-effort: False when the catalog did not take it."""
-        body = _as_named(body, "path", "error", "reason")
         try:
+            # A claim given back stores no path: nothing is asked for it.
+            if not body.get("released"):
+                spelled = self._spelled(f"/api/analyze/{kind}/{item_id}", body)
+                if spelled is None:
+                    return False
+                body = spelled
+            body = _as_named(body, "path", "error", "reason")
             resp = self._request("PUT", f"/api/picture/{kind}/{item_id}", json=body)
         except Exception as e:
             log.warning("picture.put_exception", item_id=item_id, error=str(e)[:200])

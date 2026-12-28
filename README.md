@@ -1275,7 +1275,12 @@ without it holds full paths, used as they are. Each answer's header decides.
 - `path` of an item, a sibling and a claimed title, and
   `library.storage.root`, become paths of this analyzer where the answer is
   read.
-- Reports and log lines carry names where the record had names.
+- Reports and log lines carry names where the record had names. Before a
+  report that names a file (the chapters read, the picture area),
+  `GET /api/settings` says whether the catalog still takes names; only where
+  its answer has no header (a catalog rolled back while the file was read) is
+  the title's record read again, for the full path. While neither can be had
+  nothing is sent, and an analyze message waits.
 - A volume this analyzer has not got: the steps are `pending` with
   `waits_for=not-mounted:<name>`, no attempt is counted, and a claimed title
   is given back. A volume whose folder is away: `waits_for=storage-away`. A
