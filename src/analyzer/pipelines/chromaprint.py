@@ -28,7 +28,7 @@ from functools import partial
 
 import structlog
 
-from .. import media
+from .. import media, storage
 from . import ToolDied
 from .length import probe
 
@@ -188,12 +188,12 @@ def _of_sibling(
     path: str, read: Callable[[], list[int]], left_out: list[Exception]
 ) -> list[int]:
     """What read gives of the sibling at path; nothing, and why in left_out,
-    where a read of it failed or its ffmpeg died."""
+    where a read of it failed, its ffmpeg died or its length can't be read."""
     try:
         return read()
     except media.Interrupted:
         raise
-    except (media.ReadFailed, ToolDied) as e:
+    except (media.ReadFailed, ToolDied, storage.NoResult) as e:
         log.warning("chromaprint.sibling_left_out", path=path, error=str(e)[:200])
         left_out.append(e)
         return []

@@ -6,15 +6,19 @@ ended. So the pass of a title on such a storage (worker._process_item) is made
 in one, in a group of its own with the tools it starts, and the loop that
 started it watches the storage's mark:
 
-  * the mark not there, or not answering, for GRACE_SECONDS: the group is
-    killed, and the title's steps wait for the storage. A tool that is merely
-    slow says nothing of the storage: only the mark does.
+  * a mark that answers that its storage is not there: nothing more the pass
+    says is taken, and the title's steps wait for the storage, also where it is
+    back by then. The catalog sends the title again.
+  * a mark that does not answer: waited for. A slow storage is not away: every
+    right answer counts, however late it comes. None for GRACE_SECONDS, and the
+    group is killed and the title waits. A tool that is merely slow says
+    nothing of the storage: only the mark does.
   * a process that does not end stays on the books (lingering): no title of
     its storage is begun while it does.
 
 The pass's calls to the catalog are made by the loop's own client, asked over
-the pipe. What the pass says of a step, or writes, is said only while the mark
-is there: an empty mount answers at once, with nothing where the title was."""
+the pipe. What the pass says of a step, or writes, is said only while the marks
+are there: an empty mount answers at once, with nothing where the title was."""
 
 from __future__ import annotations
 
@@ -38,13 +42,14 @@ log = structlog.get_logger(__name__)
 
 # How a pass's process starts: from a server with no threads of its own.
 START_METHOD = "forkserver"
-# How long a storage that goes away under a pass is waited for.
+# How long a storage that does not answer under a pass is waited for, from its
+# mark's last right answer.
 GRACE_SECONDS = 120.0
-# How often its mark is read while a pass runs.
+# How often the marks are read while a pass runs.
 PROBE_SECONDS = 5.0
 # How long a killed process is given to end.
 KILL_SECONDS = 10.0
-# The catalog calls that only read: made whatever the mark says.
+# The catalog calls that only read: made whatever the marks say.
 READS = frozenset({"get_steps", "get_chapters", "siblings"})
 
 
@@ -53,7 +58,7 @@ class Away(Exception):
 
 
 class _WasAway(BaseException):
-    """The storage was not there while the pass ran: what it made of the title
+    """A storage was not there while the pass ran: what it made of the title
     is nothing. Not an Exception: no detector's handler takes it for its own."""
 
 
@@ -72,6 +77,8 @@ def _packed(error: Exception) -> tuple:
         return ("refused", str(error), error.response.status_code)
     if isinstance(error, FileNotFoundError):
         return ("missing", str(error))
+    if isinstance(error, storage.NoResult):
+        return ("no-result", str(error)[:500])
     return ("error", str(error)[:500])
 
 
@@ -96,6 +103,8 @@ def _raised(packed: tuple) -> Exception:
                                      response=httpx.Response(packed[2], request=request))
     if kind == "missing":
         return FileNotFoundError(packed[1])
+    if kind == "no-result":
+        return storage.NoResult(packed[1])
     return RuntimeError(packed[1])
 
 
@@ -114,6 +123,8 @@ class _Catalog:
             with self._lock:
                 self._pipe.send(("call", name, args, kwargs))
                 said, value = self._pipe.recv()
+            if said == "away":                # the loop saw a storage gone
+                raise _WasAway
             if said == "raised":
                 raise _raised(value)
             return value
@@ -154,6 +165,47 @@ def _child(pipe: Any, of: storage.Storage, item: Any, how: dict[str, Any], tmp: 
 
 
 # ---------------------------------------------------------------- its watcher
+
+class _Watch:
+    """The marks of a pass's storages: the title's own, and its siblings'."""
+
+    def __init__(self, of: storage.Storage) -> None:
+        self.of = of
+        self.wrong = False    # a mark answered that its storage is not there
+        self.late = False     # a mark did not answer in time
+        self._on: dict[storage.Storage, float] = {}  # since when each is watched
+        self._not_there: set[storage.Storage] = set()
+        self._looked = 0.0
+        self.add(of)
+
+    def add(self, of: storage.Storage) -> None:
+        self._on.setdefault(of, time.monotonic())  # it was there just now
+
+    def look(self) -> None:
+        """Read the marks, every PROBE_SECONDS."""
+        if time.monotonic() - self._looked < PROBE_SECONDS:
+            return
+        self._looked = time.monotonic()
+        for of in self._on:
+            why = storage.fault(of)
+            if why is None:
+                self._not_there.discard(of)
+                continue
+            if why == storage.NO_ANSWER:
+                self.late = True
+            else:
+                self.wrong = True
+            if of not in self._not_there:
+                self._not_there.add(of)
+                log.warning("storage.not_there", storage=of.name, why=why)
+
+    def gone(self) -> storage.Storage | None:
+        """A storage whose mark has not answered right for GRACE_SECONDS."""
+        now = time.monotonic()
+        return next((of for of, since in self._on.items()
+                     if of in self._not_there
+                     and now - max(since, storage.answered(of)) >= GRACE_SECONDS), None)
+
 
 def _group_left(pid: int) -> bool:
     """Whether a process of the group `pid` led is still there. Orphans of it
@@ -231,35 +283,30 @@ def before(of: storage.Storage) -> str | None:
     return storage.fault(of)
 
 
-def _asked(client: Any, name: str, args: tuple, kwargs: dict[str, Any]) -> tuple:
+def _asked(client: Any, watch: _Watch, name: str, args: tuple, kwargs: dict[str, Any]) -> tuple:
+    if watch.wrong and name not in READS:
+        # nothing more of this pass is taken; a heartbeat is only not passed on
+        heartbeat = name == "upsert_step" and args[2:3] == ("in_progress",)
+        return ("returned", True) if heartbeat else ("away", None)
     try:
         return ("returned", getattr(client, name)(*args, **kwargs))
     except Exception as e:
         return ("raised", _packed(e))
 
 
-def _watched(run: _Run, client: Any) -> tuple:
-    """The pass's last word, its catalog calls made meanwhile, and its storage
-    watched: Away where that is gone too long."""
-    gone: float | None = None
-    looked = 0.0
+def _watched(run: _Run, client: Any, watch: _Watch) -> tuple:
+    """The pass's last word, its catalog calls made meanwhile, and its storages
+    watched: Away where one does not answer for too long."""
     while True:
-        if time.monotonic() - looked >= PROBE_SECONDS:
-            looked = time.monotonic()
-            why = storage.fault(run.of)
-            if why is None:
-                gone = None
-            elif gone is None:
-                gone = looked
-                log.warning("storage.not_there", storage=run.of.name, why=why)
-        if gone is not None and time.monotonic() - gone >= GRACE_SECONDS:
-            log.error("storage.run_ended", storage=run.of.name, item_id=run.id)
+        watch.look()
+        if (gone := watch.gone()) is not None:
+            log.error("storage.run_ended", storage=gone.name, item_id=run.id)
             raise Away
         if run.pipe.poll(min(PROBE_SECONDS, 1.0)):
             said = run.pipe.recv()
             if said[0] == "end":
                 return said[1]
-            run.pipe.send(_asked(client, *said[1:]))
+            run.pipe.send(_asked(client, watch, *said[1:]))
 
 
 def process(of: storage.Storage, item: Any, client: Any, *, retry: bool = False,
@@ -273,18 +320,26 @@ def process(of: storage.Storage, item: Any, client: Any, *, retry: bool = False,
         log.warning("storage.away", storage=of.name, why=why, item_id=item.id)
         raise Away
     run = _Run(of, item, {"retry": retry, "patient": patient, "again": again})
+    watch = _Watch(of)
     try:
-        outcome = _watched(run, client)
+        outcome = _watched(run, client, watch)
     except (EOFError, ConnectionError):
         # Ended from outside (memory, say): no word on the title.
         raise Unavailable("the pass's process ended without a word") from None
     finally:
         run.end()
-    if outcome[0] == "was-away":
-        # There again: the message comes again, and the pass with it.
-        raise Unavailable("the storage was away")
+    if watch.wrong or outcome[0] == "was-away":
+        log.warning("storage.away", storage=of.name, item_id=item.id,
+                    why="it was not there while the pass ran")
+        raise Away
     if outcome[0] == "raised":
-        raise _raised(outcome[1])
+        error = _raised(outcome[1])
+        if isinstance(error, storage.NoResult) and watch.late:
+            log.warning("storage.away", storage=of.name, item_id=item.id, why=str(error)[:200])
+            raise Away
+        if isinstance(error, media.NotReady):
+            media.check(error.root)       # the health answer says the wait
+        raise error
     _, segments, chapters, held = outcome
     steps = worker.PassSteps(client, item.id)
     if held is not None:

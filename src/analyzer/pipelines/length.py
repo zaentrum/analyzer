@@ -17,7 +17,7 @@ import subprocess
 
 import structlog
 
-from .. import media
+from .. import media, storage
 
 log = structlog.get_logger(__name__)
 
@@ -67,13 +67,15 @@ def stated(probed: dict) -> int | None:
 
 def probe(path: str) -> int | None:
     """The length ffprobe works out of the file, in ms (stated); None on
-    failure."""
+    failure. Raises storage.NoResult for a failure in the pass of a title on a
+    storage of several."""
     cmd = ["ffprobe", "-v", "error", "-show_entries", ENTRIES, "-of", "json", path]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=30)
         media.heard(path, r.stderr, code=r.returncode)
         probed = json.loads(r.stdout)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
+    except (subprocess.TimeoutExpired, OSError, ValueError) as e:
+        storage.no_result(f"ffprobe could not say a file's length ({type(e).__name__}): {path}")
         return None
     return stated(probed) if isinstance(probed, dict) else None
 

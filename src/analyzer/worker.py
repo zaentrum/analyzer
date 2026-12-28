@@ -455,7 +455,8 @@ def analyze_one(
                 else:
                     client.upsert_step(item.id, name, step_status, details=details)
         except Exception as e:
-            if _of_the_disk(e, patient):
+            # (a tool that gave no result on a storage of several ends the pass)
+            if isinstance(e, storage.NoResult) or _of_the_disk(e, patient):
                 raise
             media.require(item.path)  # the disk's failure, not the pipeline's
             log.exception("pipeline.failed", pipeline=name, item_id=item.id, error=str(e)[:300])
@@ -531,7 +532,7 @@ def _fuse(
                 found = run()
                 media.require(item.path, *((others or []) if name == "chromaprint" else ()))
             except Exception as e:
-                if _of_the_disk(e, patient):
+                if isinstance(e, storage.NoResult) or _of_the_disk(e, patient):
                     raise
                 log.warning("segments.kept", item_id=item.id, reason=f"{name} failed",
                             error=str(e)[:300])

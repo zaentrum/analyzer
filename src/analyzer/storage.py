@@ -63,6 +63,18 @@ def parse(raw: Any) -> Storage:
 current: Storage | None = None
 
 
+class NoResult(Exception):
+    """A tool ran into its time limit, or could not say a file's length: what it
+    gave is no "nothing". Raised for a title on a storage of several alone,
+    where the storage may be why: it ends the pass."""
+
+
+def no_result(why: str) -> None:
+    """Raise NoResult where the pass is of a title on a storage of several."""
+    if current is not None:
+        raise NoResult(why)
+
+
 def _read(root: str) -> tuple[Any, str | None]:
     """The mark at the top of `root`, and None; else why not: "" where none
     is there. The volume is asked for its room after it, which a share's
@@ -95,23 +107,45 @@ def mark_fault(of: Storage) -> str | None:
 
 
 class _Look:
-    """One read of a mark, on a thread of its own, for as long as it takes."""
+    """One read of the mark at the top of `root`, on a thread of its own, for as
+    long as it takes."""
 
-    def __init__(self, root: str) -> None:
+    def __init__(self, root: str, of: Storage | None = None) -> None:
         self.began = time.monotonic()
         self.done = threading.Event()
         self.doc: Any = None
         self.why: str | None = None
-        threading.Thread(target=self._ask, args=(root,), daemon=True,
+        threading.Thread(target=self._ask, args=(root, of), daemon=True,
                          name="analyzer-mark").start()
 
-    def _ask(self, root: str) -> None:
+    def _ask(self, root: str, of: Storage | None) -> None:
         self.doc, self.why = _read(root)
+        if of is not None and _judged(of, self.doc, self.why) is None:
+            _right[of] = time.monotonic()        # late or not: it is there
         self.done.set()
 
 
 _looks: dict[str, _Look] = {}
 _looks_lock = threading.Lock()
+# When a storage's mark last answered that it is there.
+_right: dict[Storage, float] = {}
+
+
+def answered(of: Storage) -> float:
+    """When the storage's own mark was last read, however long that read took;
+    0.0 where none was."""
+    return _right.get(of, 0.0)
+
+
+def _asked(root: str, of: Storage | None = None) -> tuple[_Look, bool]:
+    """The read of the mark at `root` to wait for, and whether it begins now:
+    while one is out, no other is begun."""
+    with _looks_lock:
+        look = _looks.get(root)
+        if look is not None and not look.done.is_set():
+            return look, False
+        look = _looks[root] = _Look(root, of)
+        return look, True
 
 
 def fault(of: Storage) -> str | None:
@@ -120,11 +154,7 @@ def fault(of: Storage) -> str | None:
     other is begun: one that is over its limit is answered at once."""
     deadline = time.monotonic() + MARK_SECONDS
     while True:
-        with _looks_lock:
-            asked = _looks.get(of.root)
-            own = asked is None or asked.done.is_set()
-            if asked is None or own:
-                asked = _looks[of.root] = _Look(of.root)
+        asked, own = _asked(of.root, of)
         if not own and time.monotonic() - asked.began >= MARK_SECONDS:
             return NO_ANSWER
         if not asked.done.wait(max(0.0, deadline - time.monotonic())):
