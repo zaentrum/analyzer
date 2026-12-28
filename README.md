@@ -1387,14 +1387,22 @@ away, never a storage that lost its files.
 | --- | --- |
 | a record's read answered `503` with `reason` `storage-away` or `no-room` | nothing reported, the message done with: the catalog sends it again |
 | the storage away before a pass | the pass's unfinished steps `pending`, `waits_for=storage-away`; the next title |
-| the storage away under a pass | waited for up to 2 minutes, then the pass and its tools killed; steps as above |
+| the mark not there, or another one's, under a pass | nothing more of the pass is taken, also when the storage is back; steps as above |
+| no answer from the mark under a pass | waited for; none for 2 minutes, then the pass and its tools killed; steps as above |
 | a killed pass that has not ended | no title of its storage begun until it has |
+| a subtitle read or a length probe that runs into its time limit, or a probe that fails | the pass ends as an error, no empty result; where the mark did not answer meanwhile, steps as for a storage away |
+| a sibling episode on a storage that is not there | left out of the comparison |
+| fewer than two siblings left to compare with, for that reason | `chromaprint` failed, to be tried again; what else was found is written |
 
 A pass over such a title is a process of its own, and the storage's mark is
-read every 5 seconds meanwhile: the mark decides, not the pass's pace. Nothing
-a pass found is written unless the mark is there. An intro is looked for among
-the siblings on the same storage. The backfills and the picture worker are not
-watched this way: the catalog hands them no title of a storage that is away.
+read every 5 seconds meanwhile: the mark decides, not the pass's pace, and a
+storage that is slow to answer is not away. Nothing a pass found is written
+unless the mark is there. An intro is looked for among the season's episodes on
+every storage, each found by the mark above its file and watched like the
+title's own. An intro found earlier stays: where it can't be found again, the
+catalog's segments are left as they are. The backfills and the picture worker
+are not watched this way: the catalog hands them no title of a storage that is
+away.
 
 ## Packaging on request
 
