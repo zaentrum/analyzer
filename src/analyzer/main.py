@@ -33,7 +33,7 @@ from fastapi.responses import PlainTextResponse
 
 from . import captions_backfill, chapter_backfill, media, pictures
 from .config import Config
-from .katalog import KatalogClient
+from .katalog import KatalogClient, Waits
 from .packager import finished_package, package_item, package_status
 from .worker import run_event_consumer
 
@@ -250,9 +250,21 @@ def main() -> int:
         (analyzer is the only service that knows on-disk file paths;
         chino-api never has to learn them). Idempotent: re-posting
         while already queued or running is a no-op."""
-        item = client.get_item(item_id)
+        try:
+            item = client.get_item(item_id)
+        except Waits as e:
+            raise HTTPException(status_code=503, detail=f"it waits for its storage: {e.reason}") \
+                from None
         if item is None:
             raise HTTPException(status_code=404, detail="item not found or has no primary asset")
+        if item.storage is not None:
+            # This packaging writes into the package store whatever storage the
+            # title is on, and nothing watches it: the pipeline packages such a
+            # title, on its own storage.
+            raise HTTPException(
+                status_code=409,
+                detail="titles kept on several storages are packaged by the pipeline",
+            )
         held = finished_package(item_id, item.type)
         if held is not None:
             raise HTTPException(

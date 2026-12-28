@@ -52,6 +52,7 @@ from typing import Any
 import structlog
 
 from .. import media
+from .. import storage as storages
 from .length import ENTRIES, stated
 
 log = structlog.get_logger(__name__)
@@ -199,14 +200,16 @@ def read(
         return failed(f"no file to read: {e.strerror or e}", True)
     limit = read_timeout() if timeout is None else timeout
     try:
-        # its own session: a read that is ended takes whatever it started
+        # its own session: a read that is ended takes whatever it started. In a
+        # pass's own process (apart.py) it stays in the pass's group, and is
+        # ended with it.
         proc = subprocess.Popen(
             ["ffprobe", *FFPROBE_ARGS, path],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
             errors="replace",
-            start_new_session=True,
+            start_new_session=storages.current is None,
         )
     except OSError as e:
         return failed(f"ffprobe could not run: {e}", True)

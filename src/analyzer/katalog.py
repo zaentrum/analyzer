@@ -48,6 +48,29 @@ class ClaimTimedOut(Exception):
 # and 403 before it looks at what is asked about.
 AWAY_STATUSES = frozenset({401, 403, 408, 429, 502, 503, 504})
 
+# What a 503 to a record's read says, in its `reason`, of a title that waits
+# for its storage: the storage is away, or has no room.
+WAITS = frozenset({"storage-away", "no-room"})
+
+
+class Waits(Exception):
+    """The catalog answers that a title waits for its storage: its steps say
+    so already, no attempt is counted, and the catalog sends the message
+    again. Nothing is reported."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _waits_for(resp: httpx.Response) -> str | None:
+    """What a 503 says the title waits for; None for any other."""
+    try:
+        reason = resp.json()["reason"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return reason if isinstance(reason, str) and reason in WAITS else None
+
 
 class Unavailable(Exception):
     """The catalog cannot answer: it (or the token endpoint) is not reached,
@@ -141,6 +164,9 @@ class ClaimedItem:
     # fallback), so the keyframe pipeline only fills genuine gaps.
     has_own_poster: bool = False
     has_own_backdrop: bool = False
+    # library.storage of the record, as it came (storage.parse): the storage
+    # the title is on, of several. None with one.
+    storage: object = None
 
     @property
     def tmdb_id(self) -> str | None:
@@ -243,6 +269,9 @@ class KatalogClient:
             resp = self._request(method, path, **kwargs)
         except httpx.TransportError as e:
             raise Unavailable(type(e).__name__) from e
+        if method == "GET" and resp.status_code == 503 \
+                and (waits := _waits_for(resp)) is not None:
+            raise Waits(waits)
         if resp.status_code in AWAY_STATUSES:
             raise Unavailable(f"http {resp.status_code}")
         if resp.status_code >= 500:
@@ -272,6 +301,8 @@ class KatalogClient:
             series_title=it.get("seriesTitle"),
             has_own_poster=bool(it.get("hasOwnPoster")),
             has_own_backdrop=bool(it.get("hasOwnBackdrop")),
+            storage=(it["library"].get("storage")
+                     if isinstance(it.get("library"), dict) else None),
         )
 
     # ---------------------------------------------------------- uploads
@@ -833,6 +864,13 @@ class KatalogClient:
                 http=resp.status_code,
                 body=resp.text[:300],
             )
+
+    def mark_step_waiting(self, item_id: str, step: str, waits: str) -> None:
+        """Report a step that waits for its title's storage (`waits`, one of
+        WAITS): pending, with what for, no failure and no attempt. The commit
+        waits for this one (_record)."""
+        self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
+                     {"status": "pending", "details": f"waits_for={waits}"})
 
     def mark_step_failed(self, item_id: str, step: str, error: str) -> None:
         """Report failed a step whose segments are not stored. The commit waits

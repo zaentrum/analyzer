@@ -36,8 +36,8 @@ import httpx
 import structlog
 from confluent_kafka import Consumer, Producer
 
-from . import kafka, media
-from .katalog import ClaimedItem, KatalogClient, NotRecorded, ServerError, Unavailable
+from . import apart, kafka, media, storage
+from .katalog import ClaimedItem, KatalogClient, NotRecorded, ServerError, Unavailable, Waits
 from .pipelines import (
     blackframe,
     chapters,
@@ -341,6 +341,10 @@ def analyze_one(
         siblings = []
         try:
             siblings = client.siblings(item.id, limit=5)
+            if storage.current is not None:
+                # this pass watches its title's storage alone: a sibling on
+                # another one is left out, as its hang would end nothing
+                siblings = [s for s in siblings if storage.current.holds(s.path)]
         except Unavailable:
             raise  # unknown, not none: no pass until the catalog answers
         except Exception as e:
@@ -960,11 +964,17 @@ def _work(
     retry = kafka.is_retry(kafka.parse_envelope(value))
     t0 = time.monotonic()
     item = None
+    of: storage.Storage | None = None
     try:
         item = client.get_item(item_id)
         if item is None:
             log.warning("consumer.item_missing", item_id=item_id)
             return _nothing_left
+        if item.storage is not None:
+            try:
+                of = storage.parse(item.storage)
+            except ValueError as e:
+                return _failed(client, item.id, f"worker record: library.storage {e}")
 
         steps = client.get_steps(item.id)
         finished = retry and not again and not _unfinished(steps)
@@ -984,17 +994,29 @@ def _work(
             log.info("consumer.already_analyzed", item_id=item.id, title=item.title)
         else:
             try:
-                result = _process_item(item, client, retry=retry, patient=patient, again=again)
+                if of is None:
+                    result = _process_item(item, client, retry=retry, patient=patient,
+                                           again=again)
+                else:
+                    # in a process of its own, its storage watched (apart.py)
+                    result = apart.process(of, item, client, retry=retry, patient=patient,
+                                           again=again)
             except FileNotFoundError as e:
-                media.require(item.path)
+                if of is None:
+                    media.require(item.path)
                 return _failed(client, item.id, f"file missing: {e}")
     except (Unavailable, media.NotReady, media.Interrupted):
         raise
+    except Waits as e:
+        log.warning("consumer.storage_waits", item_id=item_id, reason=e.reason)
+        return _nothing_left
+    except apart.Away:
+        return _wait_for_storage(client, item_id)
     except Exception as e:
         # Unrecoverable per-item error: mark failed and commit so we don't
         # spin on a poison item. The katalog step rows already carry the
         # per-pipeline failures analyze_one recorded.
-        if item is not None:
+        if item is not None and of is None:
             media.require(item.path)  # the disk's failure, not the title's
         log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
         return _failed(client, item_id, str(e))
@@ -1151,6 +1173,21 @@ def _failed(
             # An older catalog answered (one rolled out or back meanwhile): it
             # skipped the named steps. Reported failed now, they are retried.
             _fail_steps(client, item_id, unstored.steps, unstored.why)
+        return _nothing
+
+    return report
+
+
+def _wait_for_storage(client: KatalogClient, item_id: str) -> Owed:
+    """What a title whose storage is away leaves to do: each unfinished step
+    of the analyzer's says that it waits, and no event goes on: the catalog
+    sends the title again. Raises Unavailable until it has taken that."""
+
+    def report(_producer: Producer) -> Callable[[], None]:
+        steps = client.get_steps(item_id)
+        for step in _unfinished(steps):
+            if steps.get(step) != "failed":
+                client.mark_step_waiting(item_id, step, storage.WAITS_AWAY)
         return _nothing
 
     return report
