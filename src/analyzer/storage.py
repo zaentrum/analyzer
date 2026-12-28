@@ -61,6 +61,9 @@ def parse(raw: Any) -> Storage:
 # The storage of the pass of this process: set in a pass's own process
 # (apart.py), None everywhere else and with one storage.
 current: Storage | None = None
+# The other storages the pass reads: those of the sibling episodes it compares
+# its title with. Waited for and watched as the title's own.
+beside: tuple[Storage, ...] = ()
 
 
 class NoResult(Exception):
@@ -97,6 +100,28 @@ def _judged(of: Storage, doc: Any, why: str | None) -> str | None:
     if not isinstance(doc, dict) or doc.get("platform") != of.platform \
             or doc.get("storage") != of.id:
         return "another storage's mark is in its place"
+    return None
+
+
+def find(path: str, platform: str) -> Storage | None:
+    """The storage of `platform` whose mark lies above the file at `path`; None
+    where no mark does, or one on the way does not answer within
+    MARK_SECONDS."""
+    deadline = time.monotonic() + MARK_SECONDS
+    for top in Path(os.path.normpath(path)).parents:
+        asked, own = _asked(str(top))
+        if not own and time.monotonic() - asked.began >= MARK_SECONDS:
+            return None
+        if not asked.done.wait(max(0.0, deadline - time.monotonic())):
+            return None
+        if asked.why == "":
+            continue                             # no mark here: higher up
+        doc = asked.doc
+        if asked.why is None and isinstance(doc, dict) and doc.get("platform") == platform \
+                and isinstance(doc.get("storage"), str):
+            return Storage(doc["storage"], str(doc.get("name") or doc["storage"]), platform,
+                           str(top))
+        return None
     return None
 
 
@@ -166,11 +191,11 @@ def fault(of: Storage) -> str | None:
 
 
 def wait_there() -> bool:
-    """In a pass's own process: wait while its storage is not there, and say
-    whether it was away. Whoever watches the pass ends it when that is too
-    long (apart.GRACE_SECONDS)."""
+    """In a pass's own process: wait while its storage, or one beside it, is not
+    there, and say whether one was away. Whoever watches the pass ends it when
+    that is too long (apart.GRACE_SECONDS)."""
     away = False
-    while current is not None and mark_fault(current) is not None:
+    while current is not None and any(mark_fault(of) is not None for of in (current, *beside)):
         away = True
         time.sleep(1)
     return away

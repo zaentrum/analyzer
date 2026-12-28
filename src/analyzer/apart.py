@@ -4,7 +4,8 @@ A thread that waits for a share whose server is off can't be ended, and it
 would hold the consumer for as long as the server stays off. A process can be
 ended. So the pass of a title on such a storage (worker._process_item) is made
 in one, in a group of its own with the tools it starts, and the loop that
-started it watches the storage's mark:
+started it watches the mark of the title's storage, and of the storages of the
+sibling episodes it is compared with:
 
   * a mark that answers that its storage is not there: nothing more the pass
     says is taken, and the title's steps wait for the storage, also where it is
@@ -127,6 +128,8 @@ class _Catalog:
                 raise _WasAway
             if said == "raised":
                 raise _raised(value)
+            if name == "siblings":            # theirs are waited for too
+                storage.beside = tuple({s.on for s in value if s.on is not None})
             return value
 
         return call
@@ -283,13 +286,30 @@ def before(of: storage.Storage) -> str | None:
     return storage.fault(of)
 
 
+def _placed(watch: _Watch, siblings: list) -> list:
+    """The siblings, each on another storage than the title's told which, and
+    that one watched from here on; one whose storage is not there now is marked
+    away."""
+    for sibling in siblings:
+        if watch.of.holds(sibling.path):
+            continue
+        on = storage.find(sibling.path, watch.of.platform)
+        if on is None:
+            sibling.away = True
+        else:
+            sibling.on = on
+            watch.add(on)
+    return siblings
+
+
 def _asked(client: Any, watch: _Watch, name: str, args: tuple, kwargs: dict[str, Any]) -> tuple:
     if watch.wrong and name not in READS:
         # nothing more of this pass is taken; a heartbeat is only not passed on
         heartbeat = name == "upsert_step" and args[2:3] == ("in_progress",)
         return ("returned", True) if heartbeat else ("away", None)
     try:
-        return ("returned", getattr(client, name)(*args, **kwargs))
+        value = getattr(client, name)(*args, **kwargs)
+        return ("returned", _placed(watch, value) if name == "siblings" else value)
     except Exception as e:
         return ("raised", _packed(e))
 

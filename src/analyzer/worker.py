@@ -336,20 +336,27 @@ def analyze_one(
         short_circuit = SHORT_CIRCUIT
 
     siblings_error: str | None = None
+    siblings_away: str | None = None  # too many on a storage that is not there
     others: list[str] = []  # the siblings' files chromaprint compares with
     if item.type == "episode" and client is not None:
         siblings = []
         try:
             siblings = client.siblings(item.id, limit=5)
-            if storage.current is not None:
-                # this pass watches its title's storage alone: a sibling on
-                # another one is left out, as its hang would end nothing
-                siblings = [s for s in siblings if storage.current.holds(s.path)]
         except Unavailable:
             raise  # unknown, not none: no pass until the catalog answers
         except Exception as e:
             siblings_error = str(e)[:200]
             log.warning("chromaprint.siblings_failed", item_id=item.id, error=siblings_error)
+        # Of several storages, a sibling whose storage is not there is left out
+        # (apart.py). Where what is left can't agree on anything, that the
+        # pass found nothing would be no answer.
+        away = sum(s.away for s in siblings)
+        siblings = [s for s in siblings if not s.away]
+        if away and len(siblings) < chromaprint.MIN_SIBLING_AGREEMENT:
+            siblings_away = f"{away} of the season's episodes to compare with are on a " \
+                            "storage that is not there"
+            log.warning("chromaprint.siblings_away", item_id=item.id, away=away)
+            siblings = []
         if siblings:
             # A sibling on a disk that is away is no sibling less: the
             # step would say there is nothing to compare with.
@@ -365,10 +372,17 @@ def analyze_one(
     # A chromaprint step that waits for a run (a retry claimed it, a run
     # died, a run failed) which this pass can't make — the episode has no
     # siblings now, or the catalog couldn't list them — gets its answer
-    # here, rather than wait in vain until the reaper times it out.
-    if (client is not None and pre_existing_status.get("chromaprint") in WAITING_STATUSES
-            and all(name != "chromaprint" for name, _ in pipelines)):
-        if siblings_error is not None:
+    # here, rather than wait in vain until the reaper times it out. Siblings
+    # there are but none to read fail the step, a new one too: the catalog
+    # tries it again.
+    if client is not None and all(name != "chromaprint" for name, _ in pipelines):
+        prior = pre_existing_status.get("chromaprint")
+        if siblings_away is not None and prior not in short_circuit:
+            client.upsert_step(item.id, "chromaprint", "failed",
+                               error=f"sibling episodes: {siblings_away}")
+        elif prior not in WAITING_STATUSES:
+            pass
+        elif siblings_error is not None:
             client.upsert_step(item.id, "chromaprint", "failed",
                                error=f"sibling episodes: {siblings_error}")
         else:

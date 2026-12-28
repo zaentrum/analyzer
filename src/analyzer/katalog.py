@@ -167,6 +167,11 @@ class ClaimedItem:
     # library.storage of the record, as it came (storage.parse): the storage
     # the title is on, of several. None with one.
     storage: object = None
+    # Of a sibling, in the pass of a title on a storage of several (apart.py):
+    # its storage (storage.Storage) where it is another than the title's, and
+    # whether that one is not there.
+    on: object = None
+    away: bool = False
 
     @property
     def tmdb_id(self) -> str | None:
