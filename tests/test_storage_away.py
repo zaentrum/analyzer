@@ -470,6 +470,26 @@ def test_what_a_pass_made_is_not_said_if_the_storage_was_away_at_its_end(
     assert any(details == AWAY for _, _, details in share.reported())
 
 
+def test_a_blink_only_the_loop_saw_makes_nothing_of_the_pass(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gone and back after the pass's last write: its end finds the mark there."""
+    share = Share(tmp_path)
+    Seen(monkeypatch, share)
+    real = worker.fuser.merge
+
+    def merge(*args: object, **kwargs: object) -> list[dict]:
+        kept = share.root / "kept-mark"
+        os.rename(share.root / storage.MARK, kept)
+        time.sleep(0.5)
+        os.rename(kept, share.root / storage.MARK)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(worker.fuser, "merge", merge)
+    broker = run(monkeypatch, share)
+    assert share.segment_writes() == [] and broker.produced == []
+    assert broker.committed == [0] and share.says["blackframe"] != "done"
+
+
 def test_a_tool_that_is_slow_is_no_storage_that_is_away(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     share = Share(tmp_path)
