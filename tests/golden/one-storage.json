@@ -1,0 +1,1472 @@
+{
+ "captions_claims": [
+  [
+   "request",
+   "POST",
+   "/api/captions/claim",
+   {
+    "limit": 1,
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "open",
+   "captions",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/captions/sources/s1",
+   {
+    "original": {
+     "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+     "ffprobe": "ffprobe version 7.1"
+    },
+    "token": "t1"
+   }
+  ],
+  [
+   "log",
+   {
+    "captions": null,
+    "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+    "event": "captions.backfill_read",
+    "frames": 0,
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "scan": null,
+    "scan_error": null,
+    "seconds": "N",
+    "source_id": "s1",
+    "windows": 0
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/captions/claim",
+   {
+    "limit": 1,
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "media.waiting",
+    "level": "warning",
+    "reason": "missing",
+    "root": "{tmp}/away"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/captions/sources/s2",
+   {
+    "reason": "away",
+    "released": true,
+    "token": "t2"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "captions.backfill_released",
+    "level": "info",
+    "reason": "away",
+    "seconds": null,
+    "source_id": "s2",
+    "why": "its disk is not there, or failed the read"
+   }
+  ]
+ ],
+ "chapter_claims": [
+  [
+   "request",
+   "POST",
+   "/api/chapters/claim",
+   {
+    "limit": 1,
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "open",
+   "chapters",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "chapters": [
+     {
+      "endMs": 2600000,
+      "ordinal": 1,
+      "startMs": 0,
+      "title": "Act 1"
+     }
+    ],
+    "read": {
+     "found": 1,
+     "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+     "probe": "ffprobe 7.1",
+     "seconds": "N",
+     "sourceId": "s1"
+    },
+    "token": "t1"
+   }
+  ],
+  [
+   "log",
+   {
+    "chapters": 1,
+    "event": "chapters.backfill_read",
+    "found": 1,
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "ok": true,
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/chapters/claim",
+   {
+    "limit": 1,
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "open",
+   "chapters",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000004",
+   {
+    "read": {
+     "error": "ffprobe exited 1: {tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+     "path": "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+     "probe": "ffprobe 7.1",
+     "seconds": "N",
+     "sourceId": "s1",
+     "transient": false
+    },
+    "token": "t2"
+   }
+  ],
+  [
+   "log",
+   {
+    "chapters": 0,
+    "event": "chapters.backfill_read",
+    "found": 0,
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "ok": false,
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/chapters/claim",
+   {
+    "limit": 1,
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "media.waiting",
+    "level": "warning",
+    "reason": "missing",
+    "root": "{tmp}/away"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000005",
+   {
+    "released": true,
+    "token": "t3"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "chapters.backfill_released",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000005",
+    "level": "info",
+    "why": "its disk is not there, or failed the read"
+   }
+  ]
+ ],
+ "disk_away": [
+  [
+   "log",
+   {
+    "brokers": "broker.test:9092",
+    "consume_topic": "stube.catalog.item.enriched",
+    "event": "consumer.started",
+    "group_id": "analyzer-workers",
+    "level": "info",
+    "produce_topic": "stube.catalog.item.analyzed"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "media.waiting",
+    "level": "warning",
+    "reason": "missing",
+    "root": "{tmp}/away"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.stopped",
+    "level": "info"
+   }
+  ],
+  [
+   "committed",
+   []
+  ]
+ ],
+ "episode_pass": [
+  [
+   "log",
+   {
+    "brokers": "broker.test:9092",
+    "consume_topic": "stube.catalog.item.enriched",
+    "event": "consumer.started",
+    "group_id": "analyzer-workers",
+    "level": "info",
+    "produce_topic": "stube.catalog.item.analyzed"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps",
+   null
+  ],
+  [
+   "open",
+   "chapters",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "open",
+   "length",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/siblings?limit=5",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/tidb",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "tidb"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "tidb",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/tidb",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chapter",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000004",
+   {
+    "chapters": [
+     {
+      "endMs": 2600000,
+      "ordinal": 1,
+      "startMs": 0,
+      "title": "Act 1"
+     }
+    ],
+    "read": {
+     "found": 1,
+     "path": "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+     "probe": "ffprobe 7.1",
+     "seconds": "N"
+    }
+   }
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "chapter",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chapter",
+   {
+    "details": "chapters=1 found=1",
+    "status": "done"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/subtitle",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "subtitle",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "subtitle",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/subtitle",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/blackframe",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "blackframe",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 1,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "blackframe",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/silence",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "silence",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "silence",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/silence",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chromaprint",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "chromaprint",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000005/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "pipeline": "chromaprint",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chromaprint",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "log",
+   {
+    "chapters": 1,
+    "event": "worker.item_done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "segments": 1,
+    "title": "Clip"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/segments/items/7a1c0de0-0000-4000-8000-000000000004",
+   {
+    "segments": [
+     {
+      "confidence": 0.7,
+      "endMs": 2600000,
+      "kind": "credits",
+      "label": "black 3.0s",
+      "source": "blackframe",
+      "startMs": 2500000
+     }
+    ]
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/blackframe",
+   {
+    "status": "done"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.item_complete",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "level": "info",
+    "seconds": "N"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.stopped",
+    "level": "info"
+   }
+  ],
+  [
+   "event",
+   "stube.catalog.item.analyzed",
+   {
+    "itemId": "7a1c0de0-0000-4000-8000-000000000004",
+    "source": "analyzer",
+    "status": "done",
+    "step": "transcode",
+    "type": "episode"
+   }
+  ],
+  [
+   "committed",
+   [
+    0
+   ]
+  ]
+ ],
+ "file_missing": [
+  [
+   "log",
+   {
+    "brokers": "broker.test:9092",
+    "consume_topic": "stube.catalog.item.enriched",
+    "event": "consumer.started",
+    "group_id": "analyzer-workers",
+    "level": "info",
+    "produce_topic": "stube.catalog.item.analyzed"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "log",
+   {
+    "event": "analyze.missing_file",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "warning",
+    "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/gone/original.mkv"
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/fail",
+   {
+    "reason": "file missing: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/gone/original.mkv"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.stopped",
+    "level": "info"
+   }
+  ],
+  [
+   "committed",
+   [
+    0
+   ]
+  ]
+ ],
+ "header_fails": [
+  [
+   "log",
+   {
+    "brokers": "broker.test:9092",
+    "consume_topic": "stube.catalog.item.enriched",
+    "event": "consumer.started",
+    "group_id": "analyzer-workers",
+    "level": "info",
+    "produce_topic": "stube.catalog.item.analyzed"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "open",
+   "chapters",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "open",
+   "length",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "tidb"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "tidb",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "log",
+   {
+    "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+    "event": "pipeline.failed",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "error",
+    "pipeline": "chapter"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "read": {
+     "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+     "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+     "probe": "ffprobe 7.1",
+     "seconds": "N",
+     "transient": false
+    }
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
+   {
+    "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+    "status": "failed"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "subtitle",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "subtitle",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "blackframe",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 1,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "blackframe",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "silence",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "silence",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "log",
+   {
+    "chapters": "kept",
+    "event": "worker.item_done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "segments": 1,
+    "title": "Clip"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/segments/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "segments": [
+     {
+      "confidence": 0.7,
+      "endMs": 2600000,
+      "kind": "credits",
+      "label": "black 3.0s",
+      "source": "blackframe",
+      "startMs": 2500000
+     }
+    ]
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
+   {
+    "status": "done"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.item_complete",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "seconds": "N"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.stopped",
+    "level": "info"
+   }
+  ],
+  [
+   "event",
+   "stube.catalog.item.analyzed",
+   {
+    "itemId": "7a1c0de0-0000-4000-8000-000000000003",
+    "source": "analyzer",
+    "status": "done",
+    "step": "transcode",
+    "type": "movie"
+   }
+  ],
+  [
+   "committed",
+   [
+    0
+   ]
+  ]
+ ],
+ "movie_pass": [
+  [
+   "log",
+   {
+    "brokers": "broker.test:9092",
+    "consume_topic": "stube.catalog.item.enriched",
+    "event": "consumer.started",
+    "group_id": "analyzer-workers",
+    "level": "info",
+    "produce_topic": "stube.catalog.item.analyzed"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003",
+   null
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "open",
+   "chapters",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "open",
+   "length",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "tidb"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "tidb",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/chapters/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "chapters": [
+     {
+      "endMs": 2600000,
+      "ordinal": 1,
+      "startMs": 0,
+      "title": "Act 1"
+     }
+    ],
+    "read": {
+     "found": 1,
+     "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+     "probe": "ffprobe 7.1",
+     "seconds": "N"
+    }
+   }
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "chapter",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
+   {
+    "details": "chapters=1 found=1",
+    "status": "done"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "subtitle",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "subtitle",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "blackframe",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 1,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "blackframe",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
+   {
+    "status": "in_progress"
+   }
+  ],
+  [
+   "open",
+   "silence",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "log",
+   {
+    "count": 0,
+    "event": "pipeline.done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "pipeline": "silence",
+    "seconds": "N"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
+   {
+    "status": "skipped"
+   }
+  ],
+  [
+   "log",
+   {
+    "chapters": 1,
+    "event": "worker.item_done",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "segments": 1,
+    "title": "Clip"
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/segments/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "segments": [
+     {
+      "confidence": 0.7,
+      "endMs": 2600000,
+      "kind": "credits",
+      "label": "black 3.0s",
+      "source": "blackframe",
+      "startMs": 2500000
+     }
+    ]
+   }
+  ],
+  [
+   "request",
+   "GET",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps",
+   null
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
+   {
+    "status": "done"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.item_complete",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "level": "info",
+    "seconds": "N"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "consumer.stopped",
+    "level": "info"
+   }
+  ],
+  [
+   "event",
+   "stube.catalog.item.analyzed",
+   {
+    "itemId": "7a1c0de0-0000-4000-8000-000000000003",
+    "source": "analyzer",
+    "status": "done",
+    "step": "transcode",
+    "type": "movie"
+   }
+  ],
+  [
+   "committed",
+   [
+    0
+   ]
+  ],
+  [
+   "---"
+  ],
+  [
+   "request",
+   "GET",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000003",
+   null
+  ],
+  [
+   "open",
+   "measure",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "area": {
+     "height": 804,
+     "width": 1920,
+     "x": 0,
+     "y": 138
+    },
+    "bytesRead": 0,
+    "cpuSeconds": "N",
+    "decoder": "",
+    "durationMs": 0,
+    "frame": {
+     "height": 1080,
+     "width": 1920
+    },
+    "informative": 231,
+    "measuredOn": {},
+    "method": "picture/5",
+    "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+    "samples": 240,
+    "sampling": {},
+    "seconds": "N",
+    "sides": {},
+    "video": {}
+   }
+  ]
+ ],
+ "picture_claims": [
+  [
+   "request",
+   "POST",
+   "/api/picture/claim",
+   {
+    "limit": 1,
+    "method": "picture/5",
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "open",
+   "measure",
+   "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "area": {
+     "height": 804,
+     "width": 1920,
+     "x": 0,
+     "y": 138
+    },
+    "bytesRead": 0,
+    "cpuSeconds": "N",
+    "decoder": "",
+    "durationMs": 0,
+    "frame": {
+     "height": 1080,
+     "width": 1920
+    },
+    "informative": 231,
+    "measuredOn": {},
+    "method": "picture/5",
+    "path": "{tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+    "samples": 240,
+    "sampling": {},
+    "seconds": "N",
+    "sides": {},
+    "token": "t1",
+    "video": {}
+   }
+  ],
+  [
+   "open",
+   "measure",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000004",
+   {
+    "path": "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000004/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+    "released": true,
+    "token": "t2"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "backfill.released",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000004",
+    "kind": "items",
+    "level": "info"
+   }
+  ],
+  [
+   "open",
+   "measure",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000005/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "open",
+   "measure",
+   "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000005/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv"
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000005",
+   {
+    "area": {
+     "height": 804,
+     "width": 1920,
+     "x": 0,
+     "y": 138
+    },
+    "bytesRead": 0,
+    "cpuSeconds": "N",
+    "decoder": "",
+    "durationMs": 0,
+    "frame": {
+     "height": 1080,
+     "width": 1920
+    },
+    "informative": 231,
+    "measuredOn": {},
+    "method": "picture/5",
+    "path": "{tmp}/katalog/series/a1/a1c0de00-0000-4000-8000-000000000001/episodes/7a1c0de0-0000-4000-8000-000000000005/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv",
+    "reason": "can't tell: too costly to measure: 3 runs of 10 min each did not finish",
+    "samples": 240,
+    "sampling": {
+     "costlyRuns": 3,
+     "doubt": [
+      "cost"
+     ]
+    },
+    "seconds": "N",
+    "sides": {},
+    "token": "t3",
+    "video": {}
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "backfill.too_costly",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000005",
+    "kind": "items",
+    "level": "info",
+    "s": 600
+   }
+  ],
+  [
+   "request",
+   "POST",
+   "/api/picture/claim",
+   {
+    "limit": 1,
+    "method": "picture/5",
+    "worker": "analyzer-0"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "media.waiting",
+    "level": "warning",
+    "reason": "missing",
+    "root": "{tmp}/away"
+   }
+  ],
+  [
+   "request",
+   "PUT",
+   "/api/picture/items/7a1c0de0-0000-4000-8000-000000000003",
+   {
+    "path": "{tmp}/away/movies/7a/7a1c0de0-0000-4000-8000-000000000003/original.mkv",
+    "released": true,
+    "token": "t4"
+   }
+  ],
+  [
+   "log",
+   {
+    "event": "backfill.released",
+    "item_id": "7a1c0de0-0000-4000-8000-000000000003",
+    "kind": "items",
+    "level": "info"
+   }
+  ]
+ ]
+}
