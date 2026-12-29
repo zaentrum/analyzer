@@ -36,7 +36,7 @@ from typing import Any
 import httpx
 import structlog
 
-from . import media, mounts, storage
+from . import media, mounts, reasons, storage
 from .katalog import NoToken, NotRecorded, ServerError, Unavailable
 
 log = structlog.get_logger(__name__)
@@ -83,8 +83,8 @@ def _packed(error: Exception) -> tuple:
     if isinstance(error, FileNotFoundError):
         return ("missing", str(error))
     if isinstance(error, storage.NoResult):
-        return ("no-result", str(error)[:500])
-    return ("error", str(error)[:500])
+        return ("no-result", str(error)[:500], reasons.code_of(error))
+    return ("error", str(error)[:500], reasons.code_of(error))
 
 
 def _raised(packed: tuple) -> Exception:
@@ -111,8 +111,10 @@ def _raised(packed: tuple) -> Exception:
     if kind == "missing":
         return FileNotFoundError(packed[1])
     if kind == "no-result":
-        return storage.NoResult(packed[1])
-    return RuntimeError(packed[1])
+        return storage.NoResult(packed[1], packed[2])
+    error = RuntimeError(packed[1])
+    error.reason_code = packed[2]  # type: ignore[attr-defined]
+    return error
 
 
 class _Catalog:

@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import reasons
+
 # A storage's mark, at its top: {"platform", "storage", "name"}.
 MARK = ".storage.json"
 # How long a mark may take to answer.
@@ -71,11 +73,15 @@ class NoResult(Exception):
     gave is no "nothing". Raised for a title on a storage of several alone,
     where the storage may be why: it ends the pass."""
 
+    def __init__(self, why: str, reason_code: str = reasons.OTHER) -> None:
+        super().__init__(why)
+        self.reason_code = reason_code
 
-def no_result(why: str) -> None:
+
+def no_result(why: str, reason_code: str = reasons.OTHER) -> None:
     """Raise NoResult where the pass is of a title on a storage of several."""
     if current is not None:
-        raise NoResult(why)
+        raise NoResult(why, reason_code)
 
 
 def _read(root: str) -> tuple[Any, str | None]:

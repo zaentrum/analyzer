@@ -36,7 +36,7 @@ import httpx
 import structlog
 from confluent_kafka import Consumer, Producer
 
-from . import apart, kafka, media, mounts, names, storage
+from . import apart, kafka, media, mounts, names, reasons, storage
 from .katalog import (
     ClaimedItem,
     KatalogClient,
@@ -199,6 +199,10 @@ class ChapterReadFailed(RuntimeError):
     """The header of the file could not be read: its chapters are unknown,
     which is no file without chapters."""
 
+    def __init__(self, message: str, reason_code: str = reasons.OTHER) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
+
 
 def analyze_one(
     item: ClaimedItem,
@@ -287,7 +291,9 @@ def analyze_one(
 
     def chapter_signal() -> list[dict]:
         if not chapter_result.ok:
-            raise ChapterReadFailed(chapter_result.error or "the header could not be read")
+            raise ChapterReadFailed(
+                chapter_result.error or "the header could not be read",
+                chapter_result.read.reason_code if chapter_result.read else reasons.OTHER)
         return chapter_segments
 
     def kept_chapter_signal() -> list[dict]:
@@ -349,6 +355,7 @@ def analyze_one(
     siblings_error: str | None = None
     siblings_away: str | None = None  # too many on a storage that is not there
     others: list[str] = []  # the siblings' files chromaprint compares with
+    sibling_paths: list[str] = []
     if item.type == "episode" and client is not None:
         siblings = []
         try:
@@ -392,15 +399,18 @@ def analyze_one(
         prior = pre_existing_status.get("chromaprint")
         if siblings_away is not None and prior not in short_circuit:
             client.upsert_step(item.id, "chromaprint", "failed",
-                               error=f"sibling episodes: {siblings_away}")
+                               error=f"sibling episodes: {siblings_away}",
+                               reason_code=reasons.OTHER)
         elif prior not in WAITING_STATUSES:
             pass
         elif siblings_error is not None:
             client.upsert_step(item.id, "chromaprint", "failed",
-                               error=f"sibling episodes: {siblings_error}")
+                               error=f"sibling episodes: {siblings_error}",
+                               reason_code=reasons.OTHER)
         else:
             client.upsert_step(item.id, "chromaprint", "skipped",
-                               details="no sibling episodes to fingerprint against")
+                               details="no sibling episodes to fingerprint against",
+                               reason_code=reasons.NO_SIBLINGS)
 
     beat_every = _heartbeat_seconds()
     signals: list[tuple[str, list[dict]]] = []
@@ -480,7 +490,19 @@ def analyze_one(
                     # in between must run the step again.
                     steps.held[name] = details
                 else:
-                    client.upsert_step(item.id, name, step_status, details=details)
+                    # why it is empty, where the detector said it
+                    why = getattr(sig, "reason_code", reasons.NOTHING_FOUND)
+                    if name == "chromaprint" and not sibling_paths:
+                        why = reasons.NO_SIBLINGS  # none whose file is here
+                    error = None
+                    if why == reasons.LOOKUP_FAILED:
+                        step_status, error = "failed", "the lookup of intro times gave no answer"
+                    elif step_status == "done":
+                        why = reasons.COMPLETE  # chapters, none of them a mark
+                    if step_status == "failed":
+                        steps.known.discard(name)  # its retry's claim sets it pending
+                    client.upsert_step(item.id, name, step_status, details=details,
+                                       error=error, reason_code=why)
         except Exception as e:
             # (a tool that gave no result on a storage of several ends the pass)
             # (and so does a catalog that can't be asked how it spells a path: the
@@ -496,7 +518,8 @@ def analyze_one(
                     # whose reads fail again and again is settled
                     client.report_chapters_failed(item.id, chapter_result.report(item.path))
                 steps.known.discard(name)  # its retry's claim sets it pending
-                client.upsert_step(item.id, name, "failed", error=str(e)[:300])
+                client.upsert_step(item.id, name, "failed", error=str(e)[:300],
+                                   reason_code=reasons.of_run(e, item.path))
     fused = _fuse(item, signals, kept, duration_ms, patient=patient, others=others)
 
     # Self-thumbnail fallback: for an item TMDB/fanart had no image for, extract a
@@ -967,7 +990,8 @@ def _handle_message(
     except Exception as e:
         log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
         rest = owed[place] = _failed(
-            client, item_id, str(e), e if isinstance(e, SegmentsNotStored) else None)
+            client, item_id, str(e), e if isinstance(e, SegmentsNotStored) else None,
+            reason_code=reasons.code_of(e))
         then = rest(producer)
     del owed[place]
     consumer.commit(message=msg)
@@ -1004,7 +1028,8 @@ def _work(
             try:
                 of = storage.parse(item.storage)
             except ValueError as e:
-                return _failed(client, item.id, f"worker record: library.storage {e}")
+                return _failed(client, item.id, f"worker record: library.storage {e}",
+                               reason_code=reasons.OTHER)
 
         steps = client.get_steps(item.id)
         finished = retry and not again and not _unfinished(steps)
@@ -1036,7 +1061,8 @@ def _work(
             except FileNotFoundError as e:
                 if of is None:
                     media.require(item.path)
-                return _failed(client, item.id, f"file missing: {e}")
+                return _failed(client, item.id, f"file missing: {e}",
+                               reason_code=reasons.FILE_MISSING)
     except (Unavailable, media.NotReady, media.Interrupted):
         raise
     except Waits as e:
@@ -1053,7 +1079,8 @@ def _work(
         if item is not None and of is None:
             media.require(item.path)  # the disk's failure, not the title's
         log.exception("consumer.item_failed", item_id=item_id, error=str(e)[:300])
-        return _failed(client, item_id, str(e))
+        code = reasons.code_of(e) if item is None else reasons.of_run(e, item.path)
+        return _failed(client, item_id, str(e), reason_code=code)
 
     def then() -> None:
         log.info(
@@ -1151,7 +1178,7 @@ def _hand_over(
             segments = None  # taken: not written again
             drop_if_set_waiting()  # before the done reports
         for step in list(held):
-            client.mark_step_done(item.id, step, held[step])
+            client.mark_step_done(item.id, step, held[step], reason_code=reasons.COMPLETE)
             del held[step]  # reported: not reported again
         kafka.produce_event(producer, produce_topic, event, stop)
         return then
@@ -1168,7 +1195,8 @@ def _fail_steps(
     next try, and are stored after all or refused and reported again."""
     for step in steps:
         try:
-            client.mark_step_failed(item_id, step, f"segments not stored: {why}")
+            client.mark_step_failed(item_id, step, f"segments not stored: {why}",
+                                    reason_code=reasons.OTHER)
         except Exception as e:
             log.error("segments.step_not_marked", item_id=item_id, step=step,
                       error=str(e)[:200])
@@ -1190,15 +1218,18 @@ class SegmentsNotStored(Exception):
 def _failed(
     client: KatalogClient, item_id: str, reason: str,
     unstored: SegmentsNotStored | None = None,
+    *,
+    reason_code: str,
 ) -> Owed:
     """What a failed item leaves to do: tell the catalog, naming the steps of
     `unstored`. Raises Unavailable until it has recorded that, or says it does
     not know the item."""
+    reasons.check("failed", reason_code)
 
     def report(_producer: Producer) -> Callable[[], None]:
         try:
             taken = client.fail(item_id, mounts.as_names(reason)[:500],
-                                unstored.steps if unstored else ())
+                                unstored.steps if unstored else (), reason_code=reason_code)
         except Unavailable:
             raise
         except Exception as e:
@@ -1277,7 +1308,7 @@ def _unplaced(client: KatalogClient, item_id: str, answer: str, volume: str) -> 
         return _wait_for_storage(client, item_id, f"not-mounted:{volume}")
     if answer == names.STORAGE_AWAY:
         return _wait_for_storage(client, item_id)
-    return _failed(client, item_id, unusable(answer))
+    return _failed(client, item_id, unusable(answer), reason_code=reasons.OTHER)
 
 
 def _nothing() -> None:

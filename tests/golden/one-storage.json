@@ -376,6 +376,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/tidb",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -425,6 +426,7 @@
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chapter",
    {
     "details": "chapters=1 found=1",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -457,6 +459,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/subtitle",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -513,6 +516,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/silence",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -546,6 +550,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/chromaprint",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -594,6 +599,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000004/steps/blackframe",
    {
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -669,7 +675,8 @@
    "POST",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/fail",
    {
-    "reason": "file missing: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/gone/original.mkv"
+    "reason": "file missing: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/gone/original.mkv",
+    "reasonCode": "file-missing"
    }
   ],
   [
@@ -754,6 +761,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -795,6 +803,7 @@
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
    {
     "error": "ffprobe exited 1: {tmp}/katalog/movies/7a/7a1c0de0-0000-4000-8000-000000000003/versions/5e1d0000-0000-4000-8000-000000000001/original.mkv: Invalid data found",
+    "reasonCode": "other",
     "status": "failed"
    }
   ],
@@ -827,6 +836,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -883,6 +893,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -931,6 +942,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
    {
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -1036,6 +1048,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/tidb",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -1085,6 +1098,7 @@
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/chapter",
    {
     "details": "chapters=1 found=1",
+    "reasonCode": "complete",
     "status": "done"
    }
   ],
@@ -1117,6 +1131,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/subtitle",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -1173,6 +1188,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/silence",
    {
+    "reasonCode": "nothing-found",
     "status": "skipped"
    }
   ],
@@ -1221,6 +1237,7 @@
    "PUT",
    "/api/analyze/items/7a1c0de0-0000-4000-8000-000000000003/steps/blackframe",
    {
+    "reasonCode": "complete",
     "status": "done"
    }
   ],

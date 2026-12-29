@@ -30,6 +30,9 @@ import os
 import httpx
 import structlog
 
+from .. import reasons
+from . import Nothing
+
 log = structlog.get_logger(__name__)
 
 API_BASE = "https://api.theintrodb.org/v2"
@@ -73,11 +76,14 @@ def detect(
       * the request times out / the connection is refused.
 
     In every case the analyzer simply falls back to the other detectors.
+    The empty answer says why (Nothing.reason_code), for the step's report.
     """
-    if not _enabled() or not tmdb_id:
-        return []
+    if not _enabled():
+        return Nothing(reasons.SWITCHED_OFF)
+    if not tmdb_id:
+        return Nothing(reasons.NO_MATCH)
     if media_type == "tv" and (season is None or episode is None):
-        return []
+        return Nothing(reasons.OTHER)
 
     params: dict[str, str | int] = {"tmdb_id": int(tmdb_id)}
     if media_type == "tv":
@@ -94,10 +100,10 @@ def detect(
             resp = client.get(f"{API_BASE}/media", params=params)
     except (httpx.HTTPError, OSError) as exc:
         log.warning("tidb.fetch_failed", tmdb_id=tmdb_id, error=str(exc)[:200])
-        return []
+        return Nothing(reasons.LOOKUP_FAILED)
 
     if resp.status_code == 404:
-        return []
+        return Nothing(reasons.NO_MATCH)
     if resp.status_code == 429:
         log.info(
             "tidb.rate_limited",
@@ -105,15 +111,15 @@ def detect(
             reset=resp.headers.get("X-RateLimit-Reset")
             or resp.headers.get("X-UsageLimit-Reset"),
         )
-        return []
+        return Nothing(reasons.LOOKUP_FAILED)
     if resp.status_code >= 400:
         log.warning("tidb.bad_status", tmdb_id=tmdb_id, status=resp.status_code)
-        return []
+        return Nothing(reasons.LOOKUP_FAILED)
 
     try:
         body = resp.json()
     except ValueError:
-        return []
+        return Nothing(reasons.LOOKUP_FAILED)
 
     out: list[dict] = []
     for kind in SEGMENT_KINDS:
@@ -140,7 +146,7 @@ def detect(
                     "label": None,
                 }
             )
-    return out
+    return out or Nothing(reasons.NOTHING_FOUND)
 
 
 # Position threshold for the kind remap below. Anything in the first

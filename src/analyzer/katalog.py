@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
-from . import mounts, names
+from . import mounts, names, reasons
 from .libv2_records import LIBV2_RECORDS
 
 if TYPE_CHECKING:
@@ -891,16 +891,21 @@ class KatalogClient:
         *,
         error: str | None = None,
         details: str | None = None,
+        reason_code: str | None = None,
     ) -> bool:
         """Upsert one processing-step row on the katalog side, and say whether
-        the catalog took it.
+        the catalog took it. A status that ends the pass names its
+        `reason_code`, any other none (reasons.check).
 
         Best-effort: failures are logged and swallowed so a flaky step
         bookkeeping call doesn't crash the worker mid-analysis. The
         underlying katalog endpoint is idempotent (ON CONFLICT (item_id,
         step) DO UPDATE …), so re-tries on retry are safe.
         """
+        reasons.check(status, reason_code)
         body: dict[str, Any] = {"status": status}
+        if reason_code is not None:
+            body["reasonCode"] = reason_code
         if error is not None:
             body["error"] = mounts.as_names(error)[:500]
         if details is not None:
@@ -926,12 +931,15 @@ class KatalogClient:
             return False
         return True
 
-    def mark_step_done(self, item_id: str, step: str, details: str | None = None) -> None:
+    def mark_step_done(
+        self, item_id: str, step: str, details: str | None = None, *, reason_code: str,
+    ) -> None:
         """Report done a step that found segments, once they are stored. Raises
         Unavailable while the catalog cannot answer, so the message in hand is
         not committed. An answer that refuses is logged, as upsert_step does:
         the step stays in progress, and the catalog's reaper retries it."""
-        body = {"status": "done"}
+        reasons.check("done", reason_code)
+        body = {"status": "done", "reasonCode": reason_code}
         if details is not None:
             body["details"] = mounts.as_names(details)
         try:
@@ -955,19 +963,25 @@ class KatalogClient:
         self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
                      {"status": "pending", "details": f"waits_for={waits}"})
 
-    def mark_step_failed(self, item_id: str, step: str, error: str) -> None:
+    def mark_step_failed(self, item_id: str, step: str, error: str, *, reason_code: str) -> None:
         """Report failed a step whose segments are not stored. The commit waits
         for this one (_record), unlike upsert_step."""
+        reasons.check("failed", reason_code)
         self._record(item_id, "PUT", f"/api/analyze/items/{item_id}/steps/{step}",
-                     {"status": "failed", "error": mounts.as_names(_sendable(error))[:500]})
+                     {"status": "failed", "reasonCode": reason_code,
+                      "error": mounts.as_names(_sendable(error))[:500]})
 
-    def fail(self, item_id: str, reason: str, unstored: tuple[str, ...] = ()) -> bool:
+    def fail(
+        self, item_id: str, reason: str, unstored: tuple[str, ...] = (), *, reason_code: str,
+    ) -> bool:
         """Report an item failed, naming in `unstored` the steps whose segments
         are not stored, which the catalog then fails with it (`takes_unstored`).
         The commit waits for this one (_record). False when steps were named
         and the answer does not list those it failed: an older catalog
         answered, which skipped them."""
-        body: dict[str, Any] = {"reason": mounts.as_names(_sendable(reason))}
+        reasons.check("failed", reason_code)
+        body: dict[str, Any] = {"reason": mounts.as_names(_sendable(reason)),
+                                "reasonCode": reason_code}
         if unstored:
             body["unstoredSteps"] = list(unstored)
         resp = self._record(item_id, "POST", f"/api/analyze/items/{item_id}/fail", body)

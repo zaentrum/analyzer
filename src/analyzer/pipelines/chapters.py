@@ -51,7 +51,7 @@ from typing import Any
 
 import structlog
 
-from .. import media
+from .. import media, reasons
 from .. import storage as storages
 from .length import ENTRIES, stated
 
@@ -117,6 +117,8 @@ class ChapterRead:
     timed_out: bool = False
     interrupted: bool = False
     transient: bool = False
+    # the code the failed step's report names (reasons). Not in report().
+    reason_code: str = reasons.OTHER
 
     def report(self, source_id: str | None = None) -> dict[str, Any]:
         """The read as the catalog keeps it (PUT /api/chapters, "read"), of
@@ -189,15 +191,16 @@ def read(
     t0 = time.monotonic()
     done = ChapterRead(path=path, ok=False, probe=probe_version())
 
-    def failed(error: str, transient: bool) -> ChapterRead:
+    def failed(error: str, transient: bool, code: str = reasons.OTHER) -> ChapterRead:
         done.error, done.seconds, done.transient = error[:500], time.monotonic() - t0, transient
+        done.reason_code = code
         log.warning("chapters.read_failed", path=path, error=done.error, transient=transient)
         return done
 
     try:
         done.file_size = os.stat(path).st_size
     except OSError as e:
-        return failed(f"no file to read: {e.strerror or e}", True)
+        return failed(f"no file to read: {e.strerror or e}", True, reasons.unread(path))
     limit = read_timeout() if timeout is None else timeout
     try:
         # its own session: a read that is ended takes whatever it started. In a
@@ -228,29 +231,30 @@ def read(
             _kill(proc)
             if done.interrupted:
                 return failed("the read was stopped", True)
-            return failed(f"ffprobe did not answer within {limit:g} s", True)
+            return failed(f"ffprobe did not answer within {limit:g} s", True, reasons.TIMED_OUT)
     why = " ".join((err or "").split())[-300:]
     if media.cut_in_header(path, err or "", proc.returncode):
         # the storage's words, and the file's doing: said without them
         return failed(
             f"ffprobe exited {proc.returncode}: the file is cut short in its header "
-            "(it reads here)", False,
+            "(it reads here)", False, reasons.unread(path),
         )
     if proc.returncode != 0 and STORAGE_ERRORS.search(why):
-        return failed(f"ffprobe exited {proc.returncode}: {why}", True)
+        return failed(f"ffprobe exited {proc.returncode}: {why}", True, reasons.unread(path))
     # a read the storage failed, whether ffprobe says so in those words or
     # not, and whether it exits 0 or not
     lost = media.failed_read(path, err or "")
     disk = f"the disk failed the read: {lost}"
     if proc.returncode != 0:
         if lost is not None:
-            return failed(disk, True)
-        return failed(f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""), False)
+            return failed(disk, True, reasons.unread(path))
+        return failed(f"ffprobe exited {proc.returncode}" + (f": {why}" if why else ""), False,
+                      reasons.unread(path))
     try:
         probed = json.loads(out or "{}")
     except json.JSONDecodeError as e:
         if lost is not None:  # an answer cut short, as the read of the file was
-            return failed(disk, True)
+            return failed(disk, True, reasons.unread(path))
         return failed(f"ffprobe's output is no JSON: {e}", False)
     if not isinstance(probed, dict):
         return failed("ffprobe's output is no JSON object", False)
@@ -263,9 +267,9 @@ def read(
         # ffprobe said an error and found no chapter: an error that hit the
         # chapters' element (a read error of the storage, a file cut short)
         # leaves none and exits 0 all the same
-        return failed(f"ffprobe found no chapter and said: {why}", storage)
+        return failed(f"ffprobe found no chapter and said: {why}", storage, reasons.unread(path))
     if lost is not None:  # what it found is not all there is
-        return failed(disk, True)
+        return failed(disk, True, reasons.unread(path))
     done.ok, done.found = True, len(raw)
     done.length_ms = stated(probed)
     done.chapters = marks(raw, _end_of(probed, duration_ms))

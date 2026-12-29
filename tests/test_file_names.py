@@ -235,7 +235,8 @@ def test_a_name_that_is_none_fails_the_title(
     w = _world(tmp_path, monkeypatch, NamedWorld)
     _refused(w, monkeypatch, name)
     [fail] = [e[3] for e in w.said if e[0] == "request" and e[2].endswith("/fail")]
-    assert fail == {"reason": "worker record: a name in it is not a file's name (malformed)"}
+    assert fail == {"reason": "worker record: a name in it is not a file's name (malformed)",
+                    "reasonCode": "other"}
 
 
 def test_a_name_that_leads_out_of_the_volumes_fails_the_title(
@@ -248,7 +249,7 @@ def test_a_name_that_leads_out_of_the_volumes_fails_the_title(
     _refused(w, monkeypatch, "media:/out.mkv")
     [fail] = [e[3] for e in w.said if e[0] == "request" and e[2].endswith("/fail")]
     assert fail == {"reason": "worker record: a name in it leads out of the volumes this "
-                              "analyzer reads (outside)"}
+                              "analyzer reads (outside)", "reasonCode": "other"}
 
 
 @pytest.mark.parametrize("path, left_out", [

@@ -1191,6 +1191,30 @@ joining or leaving) waits until every busy replica has finished its item.
   them. A step that ends without segments after the reset is still reported
   as it ends.
 
+## Why a pass ended
+
+A report that ends a step, and the title's `POST …/fail`, says why in
+`reasonCode`, beside the text, which is for people. `in_progress` and
+`pending` name none. The codes:
+
+| `status` | `reasonCode` | When |
+| --- | --- | --- |
+| `done` | `complete` | segments found and stored, or chapters read |
+| `skipped` | `nothing-found` | the pass ran and found nothing |
+| `skipped` | `no-match` | `tidb` knows no such title |
+| `skipped` | `no-siblings` | no other episode to hold the sound against |
+| `skipped` | `switched-off` | `tidb` with `TIDB_ENABLED=false` |
+| `failed` | `lookup-failed` | `tidb` gave no answer (no connection, `429`, another error) |
+| `failed` | `file-missing` | the file is not there |
+| `failed` | `file-unreadable` | it is there and can't be read, or `ffprobe` refuses it |
+| `failed` | `disc-image` | the file that can't be read is a disc image (`.iso`, `.img`) |
+| `failed` | `timed-out` | a tool ran over its time |
+| `skipped`, `failed` | `other` | anything else |
+
+A lookup without an answer was `skipped` before, for good; it is `failed` now,
+the catalog tries it twice more within minutes, and then an admin or an
+automation does. The pass goes on and the title is packaged as before.
+
 ## Hand-over
 
 A message is committed once its work is in: the segments written and

@@ -28,7 +28,7 @@ from functools import partial
 
 import structlog
 
-from .. import media, storage
+from .. import media, reasons, storage
 from . import ToolDied
 from .length import probe
 
@@ -258,7 +258,8 @@ def _fingerprint(path: str, start_s: float, end_s: float | None) -> list[int]:
             said.seek(0)
             media.heard(path, said.read().decode("utf-8", "replace"), code=ff.returncode)
             if timed_out:
-                raise ToolDied(f"ffmpeg and fpcalc did not end in {FPCALC_TIMEOUT_S} s")
+                raise ToolDied(f"ffmpeg and fpcalc did not end in {FPCALC_TIMEOUT_S} s",
+                               reasons.TIMED_OUT)
             # SIGPIPE: fpcalc had enough and closed the pipe
             if ff.returncode < 0 and ff.returncode != -signal.SIGPIPE:
                 raise ToolDied(f"the fingerprint's ffmpeg died of signal {-ff.returncode}")

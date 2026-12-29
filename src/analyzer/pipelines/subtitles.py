@@ -28,7 +28,7 @@ from dataclasses import dataclass
 
 import structlog
 
-from .. import media, storage
+from .. import media, reasons, storage
 
 log = structlog.get_logger(__name__)
 
@@ -154,7 +154,8 @@ def _extract_cues(path: str) -> list[Cue]:
         )
     except subprocess.TimeoutExpired:
         log.warning("subtitles.extract_timeout", path=path)
-        storage.no_result(f"ffmpeg did not read the subtitles in 120 s: {path}")
+        storage.no_result(f"ffmpeg did not read the subtitles in 120 s: {path}",
+                          reasons.TIMED_OUT)
         return []
     media.heard(path, result.stderr, code=result.returncode)
     if result.returncode != 0:
@@ -181,7 +182,8 @@ def _first_text_subtitle_stream(path: str) -> int | None:
         media.heard(path, e.stderr, code=e.returncode)
         return None
     except subprocess.TimeoutExpired:
-        storage.no_result(f"ffprobe did not list the subtitle streams in 30 s: {path}")
+        storage.no_result(f"ffprobe did not list the subtitle streams in 30 s: {path}",
+                          reasons.TIMED_OUT)
         return None
     media.heard(path, result.stderr)
     try:

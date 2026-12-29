@@ -688,7 +688,7 @@ def test_a_reason_the_catalog_could_never_take_is_sent_so_that_it_can(loop: Loop
     # they are, the report would be waited for without end.
     client = KatalogClient(BASE, f"{BASE}/token", "worker", "not-a-secret")
     client._http = httpx.Client(transport=httpx.MockTransport(loop.catalog))
-    client.fail(ITEM, "file missing: a\x00b\udcff")
+    client.fail(ITEM, "file missing: a\x00b\udcff", reason_code="file-missing")
     assert loop.catalog.failures() == ["file missing: ab?"]
 
 

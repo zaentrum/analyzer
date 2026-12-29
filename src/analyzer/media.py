@@ -40,6 +40,8 @@ from typing import Any
 
 import structlog
 
+from . import reasons
+
 log = structlog.get_logger(__name__)
 
 # Why a root is not ready: the only values the metrics' label takes.
@@ -140,6 +142,8 @@ class NotReady(Exception):
 class ReadFailed(Exception):
     """A tool that read path says a read of the storage failed (said): what it
     read is no result, whatever its exit code."""
+
+    reason_code = reasons.FILE_UNREADABLE
 
     def __init__(self, path: str, said: str) -> None:
         super().__init__(f"the disk failed the read: {said}")

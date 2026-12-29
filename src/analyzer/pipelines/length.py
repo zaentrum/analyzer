@@ -17,7 +17,7 @@ import subprocess
 
 import structlog
 
-from .. import media, storage
+from .. import media, reasons, storage
 
 log = structlog.get_logger(__name__)
 
@@ -75,7 +75,8 @@ def probe(path: str) -> int | None:
         media.heard(path, r.stderr, code=r.returncode)
         probed = json.loads(r.stdout)
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
-        storage.no_result(f"ffprobe could not say a file's length ({type(e).__name__}): {path}")
+        storage.no_result(f"ffprobe could not say a file's length ({type(e).__name__}): {path}",
+                          reasons.code_of(e))
         return None
     return stated(probed) if isinstance(probed, dict) else None
 
