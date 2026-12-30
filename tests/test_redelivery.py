@@ -245,6 +245,35 @@ def test_full_pass_writes_what_it_found(monkeypatch, media) -> None:
     assert broker.committed == [0]
 
 
+@pytest.mark.parametrize(("said", "sent"), [
+    ({"matchRevision": 3}, {"matchRevision": 3}),
+    ({"matchRevision": 0}, {"matchRevision": 0}),
+    ({}, {}),  # an older catalog
+    ({"matchRevision": None}, {}),
+    ({"matchRevision": True}, {}),
+    ({"matchRevision": "3"}, {}),
+])
+def test_the_segments_name_the_match_they_were_looked_up_for(
+    monkeypatch, media, said: dict, sent: dict,
+) -> None:
+    # The title gets another match while the pass runs: the number that goes
+    # back is the one of the record the pass read, never a newer one.
+    catalog = Catalog(media, {})
+    Detectors(monkeypatch)
+    detail = catalog.detail
+    catalog.detail = lambda item_id: {**detail(item_id), **said}
+
+    def looked_up(**_kwargs: object) -> list[dict]:
+        catalog.detail = lambda item_id: {**detail(item_id), "matchRevision": 9}
+        return [dict(INTRO)]
+
+    monkeypatch.setattr(tidb, "detect", looked_up)
+    run(monkeypatch, catalog, [event()])
+    [body] = [body for _m, path, body in catalog.writes if path.startswith("/api/segments/")]
+    assert {key: value for key, value in body.items() if key != "segments"} == sent
+    assert "tidb" in {s["source"] for s in body["segments"]}
+
+
 def test_partial_pass_that_found_nothing_leaves_the_segments(monkeypatch, media) -> None:
     # A redelivery after a crash in blackframe: tidb, chapter and subtitle
     # are done, and their segments are in the catalog. The catalog replaces

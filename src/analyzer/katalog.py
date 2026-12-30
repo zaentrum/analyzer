@@ -152,6 +152,12 @@ class CaptionsClaim:
     malformed: int = 0
 
 
+def _revision(value: Any) -> int | None:
+    """The match's revision of an item's record; None for anything but a
+    whole number, as from a catalog that says none."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 @dataclass
 class ClaimedItem:
     id: str
@@ -170,6 +176,11 @@ class ClaimedItem:
     episode_number: int | None = None
     series_tmdb_id: str | None = None
     movie_tmdb_id: str | None = None
+    # Which match of the title (an episode's: of its series) those ids are of,
+    # as the catalog counts them; None from a catalog that says none. It goes
+    # back with the segments: what was looked up for a match the title no
+    # longer has is not taken.
+    match_revision: int | None = None
     series_title: str | None = None
     # Whether the item has its OWN poster/backdrop (ignoring the series
     # fallback), so the keyframe pipeline only fills genuine gaps.
@@ -328,6 +339,7 @@ class KatalogClient:
             episode_number=it.get("episodeNumber"),
             series_tmdb_id=it.get("seriesTmdbId"),
             movie_tmdb_id=it.get("movieTmdbId"),
+            match_revision=_revision(it.get("matchRevision")),
             series_title=it.get("seriesTitle"),
             has_own_poster=bool(it.get("hasOwnPoster")),
             has_own_backdrop=bool(it.get("hasOwnBackdrop")),
@@ -375,11 +387,21 @@ class KatalogClient:
         return report if path.startswith("/") else None
 
     # ---------------------------------------------------------- uploads
-    def upload_segments(self, item_id: str, segments: list[dict[str, Any]]) -> None:
+    def upload_segments(
+        self, item_id: str, segments: list[dict[str, Any]], *,
+        match_revision: int | None = None,
+    ) -> None:
+        """Replace an item's segments. match_revision is the one its record
+        had when the pass read it (ClaimedItem.match_revision): the catalog
+        leaves out tidb's where the title has another match by now. It is not
+        sent where the record had none."""
+        body: dict[str, Any] = {"segments": segments}
+        if match_revision is not None:
+            body["matchRevision"] = match_revision
         resp = self._ask(
             "PUT",
             f"/api/segments/items/{item_id}",
-            json={"segments": segments},
+            json=body,
         )
         if resp.status_code >= 400:
             log.error(

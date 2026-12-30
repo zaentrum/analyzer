@@ -1077,8 +1077,10 @@ def test_steps_set_waiting_as_the_segments_are_written_are_not_said_done(
 ) -> None:
     write = KatalogClient.upload_segments
 
-    def write_then_reset(client: KatalogClient, item_id: str, segments: list[dict]) -> None:
-        write(client, item_id, segments)
+    def write_then_reset(
+        client: KatalogClient, item_id: str, segments: list[dict], **of: object,
+    ) -> None:
+        write(client, item_id, segments, **of)
         loop.catalog.steps.update(ALL_WAITING)
 
     monkeypatch.setattr(KatalogClient, "upload_segments", write_then_reset)

@@ -1149,7 +1149,7 @@ def _hand_over(
                 del held[step]
         if segments is not None:
             try:
-                client.upload_segments(item.id, segments)
+                client.upload_segments(item.id, segments, match_revision=item.match_revision)
             except Unavailable:
                 if not refused and time.monotonic() - beaten >= beat_every:
                     steps.beat(held)
