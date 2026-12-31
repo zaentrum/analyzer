@@ -274,6 +274,62 @@ def test_the_segments_name_the_match_they_were_looked_up_for(
     assert "tidb" in {s["source"] for s in body["segments"]}
 
 
+@pytest.mark.parametrize("revision", [3, None])
+@pytest.mark.parametrize("finds", ["marks", "nothing", "an error"])
+def test_the_end_of_the_lookup_names_its_match(
+    monkeypatch, media, finds: str, revision: int | None,
+) -> None:
+    # The title gets another match while tidb looks it up: the catalog has the
+    # step wait again, and takes what the other steps found, and their end.
+    class Matched(Catalog):
+        """The catalog of a title that has match 9 by the time tidb answers."""
+
+        def detail(self, item_id: str) -> dict:
+            return {**super().detail(item_id), **({"matchRevision": revision} if revision else {})}
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            answer = super().__call__(request)
+            if request.method != "PUT" or not json.loads(request.content).get("matchRevision"):
+                return answer
+            self.steps["tidb"] = "pending"
+            return httpx.Response(200, json={"ofAnotherMatch": 1, "status": "pending"})
+
+    catalog = Matched(media, {})
+    Detectors(monkeypatch, tidb=[INTRO] if finds == "marks" else [])
+    if finds == "an error":
+        def broken(**_kwargs: object) -> list[dict]:
+            raise RuntimeError("no such answer")
+        monkeypatch.setattr(tidb, "detect", broken)
+    broker = run(monkeypatch, catalog, [event()])
+
+    ends = [body for _m, path, body in catalog.writes
+            if path.endswith("/steps/tidb") and body["status"] != "in_progress"]
+    if revision is None:  # as an older catalog has it
+        [end] = ends
+        assert "matchRevision" not in end
+        assert catalog.steps["tidb"] == {"marks": "done", "nothing": "skipped"}.get(finds, "failed")
+    else:
+        assert [end["matchRevision"] for end in ends] == ([] if finds == "marks" else [revision])
+        assert catalog.steps["tidb"] == "pending"
+    [segments] = catalog.segment_writes()
+    assert {"subtitle", "blackframe"} <= {s["source"] for s in segments}
+    assert (catalog.steps["subtitle"], catalog.steps["blackframe"]) == ("done", "done")
+    assert not any("matchRevision" in body for _m, path, body in catalog.writes
+                   if "/steps/" in path and not path.endswith("/tidb"))
+    assert broker.committed == [0]
+
+
+def test_the_lookup_of_the_match_the_title_has_is_done(monkeypatch, media) -> None:
+    catalog = Catalog(media, {})
+    Detectors(monkeypatch)
+    detail = catalog.detail
+    catalog.detail = lambda item_id: {**detail(item_id), "matchRevision": 3}
+    run(monkeypatch, catalog, [event()])
+    [end] = [body for _m, path, body in catalog.writes
+             if path.endswith("/steps/tidb") and body["status"] == "done"]
+    assert end["matchRevision"] == 3
+
+
 def test_partial_pass_that_found_nothing_leaves_the_segments(monkeypatch, media) -> None:
     # A redelivery after a crash in blackframe: tidb, chapter and subtitle
     # are done, and their segments are in the catalog. The catalog replaces

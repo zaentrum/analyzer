@@ -1162,9 +1162,10 @@ joining or leaving) waits until every busy replica has finished its item.
   while a pass runs. The item's record says which match those ids are of
   (`matchRevision`; an episode's is its series'), and the segments go back
   with that number: the catalog leaves out `tidb`'s where the title has
-  another match by now, and has its `tidb` step run again. The other
-  detectors' segments are of the file and are taken all the same. A catalog
-  that gives no number is sent none.
+  another match by now, and has its `tidb` step run again. So it does where
+  `tidb` found nothing or failed: the step's end goes with the number too.
+  The other detectors' segments are of the file and are taken all the same.
+  A catalog that gives no number is sent none.
 - The `chapter` step writes the chapters before it says it is done or
   skipped, and fails when the header can't be read (see
   [Chapters](#chapters)). A pass that skips a finished `chapter` step

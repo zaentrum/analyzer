@@ -390,11 +390,12 @@ class KatalogClient:
     def upload_segments(
         self, item_id: str, segments: list[dict[str, Any]], *,
         match_revision: int | None = None,
-    ) -> None:
+    ) -> bool:
         """Replace an item's segments. match_revision is the one its record
         had when the pass read it (ClaimedItem.match_revision): the catalog
-        leaves out tidb's where the title has another match by now. It is not
-        sent where the record had none."""
+        leaves out tidb's where the title has another match by now, and has
+        its step tidb wait again: True says it did. It is not sent where the
+        record had none."""
         body: dict[str, Any] = {"segments": segments}
         if match_revision is not None:
             body["matchRevision"] = match_revision
@@ -411,6 +412,12 @@ class KatalogClient:
                 body=resp.text[:500],
             )
             resp.raise_for_status()
+        try:
+            said = resp.json()
+        except ValueError:  # no word of it
+            return False
+        return (match_revision is not None and isinstance(said, dict)
+                and bool(said.get("ofAnotherMatch")))
 
     def put_artwork(
         self, item_id: str, kind: str, data: bytes, content_type: str = "image/jpeg"
@@ -914,10 +921,13 @@ class KatalogClient:
         error: str | None = None,
         details: str | None = None,
         reason_code: str | None = None,
+        match_revision: int | None = None,
     ) -> bool:
         """Upsert one processing-step row on the katalog side, and say whether
         the catalog took it. A status that ends the pass names its
         `reason_code`, any other none (reasons.check).
+        match_revision is, of the step tidb, the match it looked up
+        (upload_segments): of one the title has no more the step waits again.
 
         Best-effort: failures are logged and swallowed so a flaky step
         bookkeeping call doesn't crash the worker mid-analysis. The
@@ -932,6 +942,8 @@ class KatalogClient:
             body["error"] = mounts.as_names(error)[:500]
         if details is not None:
             body["details"] = mounts.as_names(details)
+        if match_revision is not None:
+            body["matchRevision"] = match_revision
         try:
             resp = self._request(
                 "PUT",
@@ -955,15 +967,19 @@ class KatalogClient:
 
     def mark_step_done(
         self, item_id: str, step: str, details: str | None = None, *, reason_code: str,
+        match_revision: int | None = None,
     ) -> None:
         """Report done a step that found segments, once they are stored. Raises
         Unavailable while the catalog cannot answer, so the message in hand is
         not committed. An answer that refuses is logged, as upsert_step does:
-        the step stays in progress, and the catalog's reaper retries it."""
+        the step stays in progress, and the catalog's reaper retries it.
+        match_revision: as upsert_step's."""
         reasons.check("done", reason_code)
-        body = {"status": "done", "reasonCode": reason_code}
+        body: dict[str, Any] = {"status": "done", "reasonCode": reason_code}
         if details is not None:
             body["details"] = mounts.as_names(details)
+        if match_revision is not None:
+            body["matchRevision"] = match_revision
         try:
             resp = self._ask("PUT", f"/api/analyze/items/{item_id}/steps/{step}", json=body)
         except httpx.HTTPStatusError as e:  # a server error waited with no longer

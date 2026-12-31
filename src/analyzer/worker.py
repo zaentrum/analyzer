@@ -429,6 +429,8 @@ def analyze_one(
         kept.append(("chromaprint", lambda: []))
         steps.known.add("chromaprint")
     for name, run in pipelines:
+        # which match the lookup is of: the catalog takes no end of another's
+        match = item.match_revision if name == "tidb" else None
         prior = pre_existing_status.get(name)
         if prior in short_circuit:
             steps.known.add(name)
@@ -501,8 +503,10 @@ def analyze_one(
                         why = reasons.COMPLETE  # chapters, none of them a mark
                     if step_status == "failed":
                         steps.known.discard(name)  # its retry's claim sets it pending
+                    if match is not None:
+                        steps.known.discard(name)  # set waiting for a newer match, alone
                     client.upsert_step(item.id, name, step_status, details=details,
-                                       error=error, reason_code=why)
+                                       error=error, reason_code=why, match_revision=match)
         except Exception as e:
             # (a tool that gave no result on a storage of several ends the pass)
             # (and so does a catalog that can't be asked how it spells a path: the
@@ -519,7 +523,8 @@ def analyze_one(
                     client.report_chapters_failed(item.id, chapter_result.report(item.path))
                 steps.known.discard(name)  # its retry's claim sets it pending
                 client.upsert_step(item.id, name, "failed", error=str(e)[:300],
-                                   reason_code=reasons.of_run(e, item.path))
+                                   reason_code=reasons.of_run(e, item.path),
+                                   match_revision=match)
     fused = _fuse(item, signals, kept, duration_ms, patient=patient, others=others)
 
     # Self-thumbnail fallback: for an item TMDB/fanart had no image for, extract a
@@ -1149,7 +1154,13 @@ def _hand_over(
                 del held[step]
         if segments is not None:
             try:
-                client.upload_segments(item.id, segments, match_revision=item.match_revision)
+                if client.upload_segments(item.id, segments,
+                                          match_revision=item.match_revision):
+                    # tidb looked up a match the title has no more, and waits
+                    # again: the others' segments are stored.
+                    held.pop("tidb", None)
+                    if steps is not None:
+                        steps.known.discard("tidb")
             except Unavailable:
                 if not refused and time.monotonic() - beaten >= beat_every:
                     steps.beat(held)
@@ -1178,7 +1189,8 @@ def _hand_over(
             segments = None  # taken: not written again
             drop_if_set_waiting()  # before the done reports
         for step in list(held):
-            client.mark_step_done(item.id, step, held[step], reason_code=reasons.COMPLETE)
+            client.mark_step_done(item.id, step, held[step], reason_code=reasons.COMPLETE,
+                                  match_revision=item.match_revision if step == "tidb" else None)
             del held[step]  # reported: not reported again
         kafka.produce_event(producer, produce_topic, event, stop)
         return then
